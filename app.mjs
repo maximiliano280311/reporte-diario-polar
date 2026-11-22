@@ -222,7 +222,8 @@ const CONTRATOS = ['planta', 'provisional', 'confianza'];
 // de edad): no cuenta como faltante. Pedido del 2026-11-10.
 export const DOCS_EMP = [['acta', 'Acta de nacimiento'], ['nss', 'NSS'], ['domicilio', 'Comprobante de domicilio'], ['solicitud', 'Solicitud de empleo'],
   ['contrato', 'Contrato'], ['rfc', 'RFC'], ['ine', 'INE (si aplica)'], ['foto', 'Fotografía']];
-const NOM_CONFIG = { porcentaje: 4, diasDivisor: 6, horasJornada: 8, factorTE: 2, bonoDefault: 500, inicio: { Querétaro: 6, Silao: 0, Administración: 1 } };
+// domingoPlanta: lo que se paga por ir un domingo a los de planta con sueldo semanal (día extra en domingo; pedido del 2026-11-21).
+const NOM_CONFIG = { porcentaje: 4, diasDivisor: 6, horasJornada: 8, factorTE: 2, bonoDefault: 500, domingoPlanta: 1000, inicio:{ Querétaro: 6, Silao: 0, Administración: 1 } };
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(String(s ?? ''));
 // Propuestas del asistente de nómina: solo empleados (alta / cambio) e incidencias válidas; los nombres se ligan a su empleado.
 // La IA solo PROPONE: el admin las revisa, las edita y las aplica con las rutas normales (que vuelven a validar).
@@ -1158,7 +1159,7 @@ export function createApp({ db, files, env = {} }) {
         'A los de pago "dia" (fin de semana) no les aplica la LFT: no se les capturan vacacion ni permiso_cg y su hora extra es sencilla. teModo: "auto" (hora extra por fórmula) o "manual" (te = pago por hora extra). ' +
         'Clases de incidencia y su cantidad: falta (días), retardo (veces), permiso_sg = permiso sin goce (días), permiso_cg = permiso con goce (días), incapacidad (días: fecha = primer día y cantidad = días que dio el IMSS, en una sola incidencia; el sistema la reparte sola por día; ' +
         'lleva "comprobante": "Sí" si trae comprobante (se paga al 50 %) o "No" (no se paga); si no lo sabes, déjalo vacío y pregúntalo en la respuesta), ' +
-        'vacacion (días), te = tiempo extra (horas), dia_extra = día extra o domingo (días), bono (pesos, la nota con el motivo es obligatoria), descuento (pesos). ' +
+        'vacacion (días), te = tiempo extra (horas), dia_extra = día extra o domingo (días; a los de contrato "planta" con pago "semana" un domingo se les paga una cantidad fija, y si además llevan bono va aparte como bono), bono (pesos, la nota con el motivo es obligatoria), descuento (pesos). ' +
         'curp: la CURP de 18 caracteres; nacimiento: fecha de nacimiento. Para dar de alta a alguien hacen falta su CURP y su fecha de nacimiento: si no vienen, dilo en la respuesta. ' +
         'Fechas en AAAA-MM-DD; si en el Excel vienen como número de serie, conviértelas (número de días desde 1899-12-30). ' +
         'Usa el id del empleado cuando el nombre coincida con uno existente (aunque varíen mayúsculas o acentos); si no existe, propón darlo de alta antes. ' +
@@ -1173,7 +1174,7 @@ export function createApp({ db, files, env = {} }) {
     'POST /api/nomina/config': adminOnly(async req => {
       const b = (await body(req)).config || {}, c = await nomConfig(), pos = v => Number(v) > 0 ? Number(v) : null;
       for (const k of ['diasDivisor', 'horasJornada', 'factorTE']) c[k] = pos(b[k]) ?? c[k];
-      for (const k of ['porcentaje', 'bonoDefault']) if (Number(b[k]) >= 0) c[k] = Number(b[k]);
+      for (const k of ['porcentaje', 'bonoDefault', 'domingoPlanta']) if (Number(b[k]) >= 0) c[k] = Number(b[k]);
       for (const a of NOM_AREAS) { const d = Number(b.inicio?.[a]); if (Number.isInteger(d) && d >= 0 && d <= 6) c.inicio = { ...c.inicio, [a]: d }; }
       // Desfase: qué semana paga cada planta: -1 = la semana en curso, 0 = la última completa, 1-2 = semanas de atraso.
       for (const a of NOM_AREAS) { const w = Number(b.desfase?.[a]); if ([-1, 0, 1, 2].includes(w)) c.desfase = { ...c.desfase, [a]: w }; }

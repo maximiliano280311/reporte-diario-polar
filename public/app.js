@@ -1535,7 +1535,7 @@ const nomEmps = (all = false) => {
 };
 const empById = id => N.d.emps.find(e => e.id === Number(id));
 // Cálculos en pesos: solo el admin tiene los datos (config y sueldos).
-const P = () => ({ div: +N.d.config.diasDivisor || 6, hrs: +N.d.config.horasJornada || 8, fac: +N.d.config.factorTE || 2 });
+const P = () => ({ div: +N.d.config.diasDivisor || 6, hrs: +N.d.config.horasJornada || 8, fac: +N.d.config.factorTE || 2, dom: +(N.d.config.domingoPlanta ?? 1000) || 0 });
 // Pago del domingo (solo los que cobran por día; p. ej. los que vienen sábado y domingo): si lo tienen, el domingo vale eso.
 const pagoDom = e => e.pago === 'dia' ? +e.domingo || 0 : 0;
 const esDomingo = f => !!f && pdate(f).getDay() === 0;
@@ -1580,6 +1580,10 @@ function incCal() {
     <p class="text-body-sm text-on-surface-variant mt-2"><b class="text-on-surface">${c.pick ? 'Ahora toca el último día.' : `${dias} día${dias > 1 ? 's' : ''}: del ${fc(c.fecha)} al ${fc(c.hasta)}.`}</b>
       ${c.pick ? '' : 'Toca el primer día y luego el último para cambiarlo.'} Azul fuerte: se descuenta; azul claro: no le tocaba trabajar.</p></div>`;
 }
+// Empleados de planta con sueldo semanal: el domingo es descanso; si van, ese día extra se paga fijo (Parámetros, $1,000 de inicio;
+// 0 = su sueldo diario). Un bono adicional se captura aparte en Bono. Pedido del 2026-11-21.
+const domPlanta = e => (e.contrato || 'planta') === 'planta' && e.pago !== 'dia';
+const domFijo = (e, f) => domPlanta(e) && esDomingo(f) ? P().dom : 0;
 const teFormula = (e, f) => r2(salDiario(e, f) / P().hrs * facTE(e));
 const teRate = (e, f) => teManual(e) ? +e.te || 0 : teFormula(e, f);
 const amountOf = (i, e) => {
@@ -1587,7 +1591,8 @@ const amountOf = (i, e) => {
   if (!t?.s) return 0;
   // Incapacidad con comprobante: el día se paga al 50 % (se descuenta la mitad); sin comprobante (o las de antes sin dato) no se paga.
   const pct = i.tipo === 'incapacidad' && i.comprobante === 'Sí' ? 0.5 : 1;
-  return r2(t.s * pct * (+i.cantidad || 0) * (t.b === 'dia' ? salDiario(e, i.fecha) : t.b === 'hora' ? teRate(e, i.fecha) : 1));
+  const dia = (i.tipo === 'dia_extra' && domFijo(e, i.fecha)) || salDiario(e, i.fecha);
+  return r2(t.s * pct * (+i.cantidad || 0) * (t.b === 'dia' ? dia : t.b === 'hora' ? teRate(e, i.fecha) : 1));
 };
 // Periodo pagado: la semana del área que termina antes del sábado de pago.
 // Periodo que se paga en ese día de pago: la semana de la planta (según su día de inicio), menos su desfase en semanas.
@@ -1908,6 +1913,7 @@ const nomTabs = {
       </div>
       ${nomAdmin() && t.s > 0 ? `<label class="flex items-center gap-2 text-body-md"><input type="checkbox" name="efectivo" ${c.efectivo ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya se le pagó en efectivo (queda registrado, no suma a la nómina)</label>` : ''}
       ${!nomAdmin() && t.u === '$' ? '<p class="text-body-sm text-on-surface-variant">El monto queda guardado para el administrador; después ya no se muestra.</p>' : ''}
+      ${c.tipo === 'dia_extra' ? `<p class="text-body-sm text-on-surface-variant">Empleados de planta: si la fecha es domingo se les paga ${nomAdmin() && P().dom ? `<b>${money(P().dom)}</b> por domingo` : 'el pago fijo del domingo'}. Si además llevan bono, captúralo aparte en <b>Bono</b>.</p>` : ''}
       ${menorSel ? `<p class="rounded-xl p-3 ${BAD} text-body-md"><b>Ojo:</b> elegiste a un menor de edad. La LFT prohíbe tiempo extra y domingos a menores de 18.</p>` : ''}
       <div class="flex flex-wrap items-center gap-3"><span id="cprev" class="text-body-sm text-on-surface-variant flex-1">${capPreview()}</span>
         <button class="btn btn-primary"><span class="material-symbols-outlined">save</span>Guardar</button></div>
@@ -2029,7 +2035,7 @@ const nomTabs = {
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
         ${num('diasDivisor', 'Días para sacar el sueldo diario')}${num('horasJornada', 'Horas por jornada')}
         ${labeled({ label: 'Factor de hora extra (los de pago por día: sencilla)' }, sel('data-cfg="factorTE"', [[1, 'Sencilla (×1)'], [1.5, '×1.5'], [2, 'Doble (×2, LFT primeras 9 h)'], [3, 'Triple (×3, después de 9 h)']], cfg.factorTE))}
-        ${num('bonoDefault', 'Bono de puntualidad por defecto', 1)}${num('porcentaje', 'Comisión del depósito al contador (%)', 0.1)}
+        ${num('bonoDefault', 'Bono de puntualidad por defecto', 1)}${num('domingoPlanta', 'Pago por domingo (empleados de planta)', 1)}${num('porcentaje','Comisión del depósito al contador (%)', 0.1)}
         ${N.d.areas.map(a => `<div class="col-span-2 lg:col-span-4 grid grid-cols-2 lg:grid-cols-3 gap-3 p-3 rounded-xl bg-surface-container-low items-end">
           <p class="col-span-2 lg:col-span-3 font-semibold">${esc(a)} · periodo de pago</p>`
           + labeled({ label: 'La semana empieza en' }, sel(`data-inicio="${esc(a)}"`, DOWL.map((d, k) => [k, d]), cfg.inicio?.[a] ?? 6))
@@ -2066,7 +2072,7 @@ function capPreview() {
   }
   if (!t.s) return `${n} · sin efecto en dinero${t.quita ? ' · quita el bono de puntualidad del mes' : ''}.${wk}`;
   if (!nomAdmin()) return `${n} · ${t.s < 0 ? 'descuenta' : 'suma'} en la nómina.${wk}`;
-  const tot = [...c.emps].reduce((s, id) => { const e = empById(id); return e ? s + amountOf({ tipo: c.tipo, cantidad: +c.cant || 0 }, e) : s; }, 0);
+  const tot = [...c.emps].reduce((s, id) => { const e = empById(id); return e ? s + amountOf({ tipo: c.tipo, cantidad: +c.cant || 0, fecha: c.fecha }, e) : s; }, 0);
   return `${n} · ${tot < 0 ? 'descuenta' : 'suma'} ${money(Math.abs(tot))}${c.efectivo ? ' (pagado en efectivo)' : ''}.${wk}`;
 }
 // Formularios para editar un empleado o una incidencia (en lugar de la pestaña).

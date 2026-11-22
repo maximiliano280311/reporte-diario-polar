@@ -517,6 +517,10 @@ assert.deepEqual([calM.lotes.find(l => l.code === loteM).status, calM.abiertas.f
 // Periodo de pago por planta: día de inicio y desfase (Silao paga una semana atrás); solo admin.
 const cfgN = (await ok('POST', '/api/nomina/config', { config: { inicio: { Querétaro: 1, Silao: 1 }, desfase: { Querétaro: -1, Silao: 1, Administración: 9 } } }, admin)).data;
 assert.deepEqual([cfgN.inicio.Silao, cfgN.desfase.Silao, cfgN.desfase.Querétaro, cfgN.desfase.Administración], [1, 1, -1, undefined]);
+assert.equal(cfgN.domingoPlanta, 1000); // pago por domingo de los de planta: $1,000 de inicio
+assert.equal((await ok('POST', '/api/nomina/config', { config: { domingoPlanta: 1200 } }, admin)).data.domingoPlanta, 1200);
+assert.equal((await ok('POST', '/api/nomina/config', { config: { domingoPlanta: -5 } }, admin)).data.domingoPlanta, 1200);
+await ok('POST', '/api/nomina/config', { config: { domingoPlanta: 1000 } }, admin);
 assert.equal((await call('POST', '/api/nomina/config', { config: {} }, beto)).status, 403);
 
 // ---------- Nómina: empleados provisionales y de confianza (estos solo los ve el admin) ----------

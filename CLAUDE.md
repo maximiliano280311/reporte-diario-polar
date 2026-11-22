@@ -91,6 +91,10 @@ App web para **Retrabajos Industriales y Limpiezas Especializadas Polar**: los e
   **Pago del domingo** (`domingo`, pedido del 2026-11-14, para los que solo vienen sábado y domingo con un pago distinto cada día): solo con
   pago "Por día"; lo pone y lo ve solo el admin (está en `NOM_MONEY`). Base = sueldo × (días − 1) + domingo; una falta, permiso sin goce,
   incapacidad, día extra u hora extra con fecha de domingo usa el pago del domingo (`salDiario(e, fecha)` / `pagoDom` en `public/app.js`).
+  **Domingo de los de planta** (pedido del 2026-11-21): a los de contrato `planta` con sueldo semanal (el domingo es su descanso), un
+  "Día extra / domingo" con fecha de domingo se paga **fijo** (`domingoPlanta` en Parámetros, $1,000 de inicio; 0 = su sueldo diario), no con
+  el sueldo diario (`domFijo` en `amountOf`, `public/app.js`). Provisionales y de confianza siguen con su sueldo diario. Si además se le da un
+  bono, se captura aparte como Bono. La hora extra de ese domingo no cambia.
   **A los de pago "Por día" (fin de semana) no les aplica la LFT** (pedido del 2026-11-14; se eligió solo esto): hora extra **sencilla**
   (`facTE`, el factor de Parámetros no les aplica; la tarifa propia sí) y **no se les capturan vacaciones ni permiso con goce** (`NO_POR_DIA`
   en `app.mjs` y `public/app.js`; `sinLft` en el servidor al capturar o al cambiar tipo/empleado; Capturar los deja en gris). Ya no salían en
