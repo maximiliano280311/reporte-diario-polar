@@ -1621,14 +1621,49 @@ const perNav = () => { const hoy = paydayOf(navArea(), ymd()), arrow = (d, ic, l
       ${N.payday === hoy ? '· semana actual' : '· <button type="button" data-act="wkhoy" class="text-primary font-semibold">Ir a esta semana</button>'}</p></div>`; };
 // Periodos para elegir: los que tienen incidencias guardadas + las últimas 8 semanas y las 2 siguientes.
 const perList = hoy => [...new Set([...N.d.incs.map(incPay), N.payday, ...Array.from({ length: 11 }, (_, k) => addD(hoy, 7 * (2 - k)))])].sort().reverse();
+// Pago de una semana completa. Por día: sueldo × días que trabaja; con pago del domingo, uno de esos días es el domingo (sábado y domingo = sábado + domingo).
+const pagoSemana = e => e.pago === 'dia' ? (pagoDom(e) ? (+e.sueldo || 0) * ((+e.diasBase || 1) - 1) + pagoDom(e) : (+e.sueldo || 0) * (+e.diasBase || 1)) : +e.sueldo || 0;
+// Aguinaldo (LFT art. 87; pedido del 2026-11-29): 15 días de sueldo (se pueden cambiar en la pantalla), proporcional a los días del año
+// que le tocan desde su ingreso (si entró este año) hasta el 31 de diciembre. Sueldo diario = pago de la semana ÷ 7 (LFT, el séptimo día
+// va pagado) o ÷ el divisor de la nómina. Solo empleados activos (a los dados de baja se les paga en su finiquito). Faltas no se restan.
+function calcAguinaldo() {
+  const a = N.agui, ini = a.anio + '-01-01', fin = a.anio + '-12-31', diasAnio = dBetween(ini, fin) + 1, hoy = ymd();
+  return nomEmps(true).filter(e => (!e.baja || e.baja > hoy) && (!e.ingreso || e.ingreso <= fin)).map(e => {
+    const desde = e.ingreso && e.ingreso > ini ? e.ingreso : ini, dias = dBetween(desde, fin) + 1, diario = pagoSemana(e) / a.div;
+    return { e, desde, dias, diasAnio, diario: r2(diario), diasAgui: r2(a.dias * dias / diasAnio), monto: r2(diario * a.dias * dias / diasAnio) };
+  });
+}
+function aguinaldoView() {
+  const a = N.agui, L = calcAguinaldo(), total = r2(L.reduce((s, l) => s + l.monto, 0)), sinIng = L.filter(l => !l.e.ingreso);
+  const divs = [[7, 'Pago de la semana ÷ 7 (LFT)'], ...(P().div !== 7 ? [[P().div, `Pago de la semana ÷ ${P().div} (como en la nómina)`]] : [])];
+  const cards = [['Total aguinaldo', money(total)], ['Empleados', L.length], ['Año completo', L.filter(l => l.dias === l.diasAnio).length], ['Proporcional (entraron este año)', L.filter(l => l.dias < l.diasAnio).length]];
+  const cols = ['Empleado', 'Ingreso', '#Días en ' + a.anio, '#Sueldo diario', '#Días de aguinaldo', '#Aguinaldo'];
+  return `<div class="flex items-center gap-3 mb-4">
+      <button type="button" data-act="aguicerrar" class="btn border-[1.5px] border-[#cbd5e1] !px-3" aria-label="Volver a la nómina"><span class="material-symbols-outlined">arrow_back</span></button>
+      <div class="min-w-0"><h2 class="text-headline-md">Aguinaldo ${a.anio}</h2><p class="text-body-sm text-on-surface-variant">${a.dias} días de sueldo, proporcional a lo trabajado en el año · se paga a más tardar el 20 de diciembre</p></div></div>
+    <div class="card p-4 mb-4 flex flex-wrap gap-4 items-end">
+      <label class="flex flex-col gap-1 text-label-md text-on-surface-variant">Días de aguinaldo<input class="input w-28" type="number" min="1" max="365" step="0.5" data-agui="dias" value="${a.dias}"></label>
+      <label class="flex flex-col gap-1 text-label-md text-on-surface-variant flex-1 min-w-[220px]">Sueldo diario${sel('data-agui="div"', divs, a.div)}</label></div>
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">${cards.map(([l, v]) => `<div class="card p-4"><p class="text-[11px] uppercase tracking-wide text-on-surface-variant font-semibold">${l}</p><p class="text-xl font-bold mt-1 tabular-nums">${v}</p></div>`).join('')}</div>
+    ${sinIng.length ? `<div class="rounded-xl p-3 mb-2 ${WARN}"><b>Sin fecha de ingreso:</b> ${esc(sinIng.map(l => l.e.nombre).join(', '))}. Se les calculó el año completo; captura su ingreso en Empleados si entraron este año.</div>` : ''}
+    ${!L.length ? '<div class="card p-5 text-on-surface-variant">No hay empleados activos.</div>' : N.d.areas.map(ar => {
+      const ls = L.filter(l => l.e.planta === ar);
+      return !ls.length ? '' : `<div class="flex flex-wrap items-baseline gap-2 mt-4 mb-2"><h3 class="text-label-lg text-primary">${esc(ar)}</h3><span class="ml-auto font-semibold tabular-nums">${money(r2(ls.reduce((s, l) => s + l.monto, 0)))}</span></div>`
+        + tbl(cols, ls.map(l => `<tr>${td(`<b>${esc(l.e.nombre)}</b> ${l.e.pago === 'dia' ? nChip('por día') : ''} ${l.e.contrato && l.e.contrato !== 'planta' ? nChip(l.e.contrato) : ''}
+          <br><span class="text-[11px] text-on-surface-variant">Semana ${money(pagoSemana(l.e))}</span>`)}${td(l.e.ingreso ? fcy(l.e.ingreso) : nChip('falta', WARN))}
+          ${td(l.dias === l.diasAnio ? 'Año completo' : `${l.dias} de ${l.diasAnio}<br><span class="text-[11px] text-on-surface-variant">desde ${fc(l.desde)}</span>`, 1)}${td(money(l.diario), 1)}${td(l.diasAgui, 1)}${td(`<b>${money(l.monto)}</b>`, 1)}</tr>`).join(''));
+    }).join('')}
+    <div class="flex flex-wrap gap-2 mt-4"><button type="button" data-act="aguicsv" class="btn border-[1.5px] border-[#cbd5e1] text-primary"><span class="material-symbols-outlined">download</span>Descargar aguinaldo (CSV)</button>
+      <span class="flex-1"></span><button type="button" data-act="aguicerrar" class="btn border-[1.5px] border-[#cbd5e1]">Volver a la nómina</button></div>
+    <p class="text-body-sm text-on-surface-variant mt-3">Aguinaldo = sueldo diario × ${a.dias} días × días que le tocan en ${a.anio} ÷ ${L[0]?.diasAnio || 365}. Solo empleados activos; las faltas no se restan. Es un cálculo: no se agrega a la nómina de la semana.</p>`;
+}
 // Renglones de la semana: sueldo base (proporcional si entró o salió a media semana) + incidencias de su periodo (no se acumulan; solo lo diferido pasa a la siguiente).
 function calcSemana(payday) {
   return nomEmps(true).flatMap(e => {
     const p = periodo(e.planta, payday);
     if ((e.ingreso && e.ingreso > p.fin) || (e.baja && e.baja < p.ini)) return [];
     let base;
-    // Por día: sueldo × días que trabaja; con pago del domingo, uno de esos días es el domingo (sábado y domingo = sábado + domingo).
-    if (e.pago === 'dia') base = pagoDom(e) ? (+e.sueldo || 0) * ((+e.diasBase || 1) - 1) + pagoDom(e) : (+e.sueldo || 0) * (+e.diasBase || 1);
+    if (e.pago === 'dia') base = pagoSemana(e);
     else {
       const dias = dBetween(e.ingreso > p.ini ? e.ingreso : p.ini, e.baja && e.baja < p.fin ? e.baja : p.fin) + 1;
       base = dias >= 7 ? +e.sueldo || 0 : Math.min(P().div, dias) * salDiario(e);
@@ -1841,9 +1876,11 @@ const nomTabs = {
   },
 
   nomina() {
+    if (N.agui.open) return aguinaldoView();
     const cierre = N.d.cierres.find(c => c.payday === N.payday), actual = N.payday === nextSat(ymd());
     const head = weekNav('wk', `Semana ${weekNo(N.payday)}`, `Pago ${fc(N.payday)} ${pdate(N.payday).getFullYear()}${actual ? ' · semana actual' : ''}`,
-      `${actual ? '' : '<button type="button" data-act="wkhoy" class="text-label-md text-primary font-semibold">Ir a esta semana</button>'}<span class="ml-auto">${cierre ? nChip('Cerrada', OKC) : nChip('Abierta', WARN)}</span>`);
+      `${actual ? '' : '<button type="button" data-act="wkhoy" class="text-label-md text-primary font-semibold">Ir a esta semana</button>'}<span class="ml-auto flex flex-wrap items-center gap-2">${cierre ? nChip('Cerrada', OKC) : nChip('Abierta', WARN)}
+        <button type="button" data-act="agui" class="btn border-[1.5px] border-[#cbd5e1] text-primary"><span class="material-symbols-outlined">redeem</span>Calcular aguinaldo</button></span>`);
     const pct = +N.d.config.porcentaje || 0;
     const cards = xs => `<div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4">${xs.map(([l, v, w]) => `<div class="card p-4"><p class="text-[11px] uppercase tracking-wide text-on-surface-variant font-semibold">${l}</p><p class="text-xl font-bold mt-1 tabular-nums ${w ? 'text-tertiary' : ''}">${v}</p></div>`).join('')}</div>`;
     const cols = ['Empleado', '#Base', '#Faltas', '#T.E.', '#Bonos / extras', '#Descuentos', '#Total'];
@@ -2214,6 +2251,14 @@ async function nomClick(e) {
     return nomSave('/api/nomina/cerrar', { payday: N.payday, semana: weekNo(N.payday), total: r2(lineas.reduce((s, l) => s + l.total, 0)), porcentaje: +N.d.config.porcentaje || 0, lineas, incIds }, () => { N.confirm = ''; });
   }
   else if (a === 'reabrir') return nomSave('/api/nomina/reabrir', { payday: N.payday }, () => { N.confirm = ''; });
+  else if (a === 'agui') { N.agui.open = true; N.agui.anio = +ymd().slice(0, 4); }
+  else if (a === 'aguicerrar') N.agui.open = false;
+  else if (a === 'aguicsv') {
+    const L = calcAguinaldo(), tot = r2(L.reduce((s, l) => s + l.monto, 0));
+    return csv(`aguinaldo-polar-${N.agui.anio}.csv`, [['Año', 'Planta', 'Empleado', 'Ingreso', 'Pago semanal', 'Sueldo diario', `Días en ${N.agui.anio}`, 'Días de aguinaldo', 'Aguinaldo'],
+      ...L.map(l => [N.agui.anio, l.e.planta, l.e.nombre, l.e.ingreso || '', r2(pagoSemana(l.e)), l.diario, l.dias, l.diasAgui, l.monto]),
+      [], ['', '', 'TOTAL', '', '', '', '', '', tot], ['', '', `Base: ${N.agui.dias} días · sueldo diario = semana ÷ ${N.agui.div}`]]);
+  }
   else if (a === 'csv') {
     const c = N.d.cierres.find(x => x.payday === N.payday), L = c ? c.lineas : calcSemana(N.payday).map(l => ({ nombre: l.e.nombre, planta: l.e.planta, base: l.base, faltas: r2(l.faltas),
       te: r2(l.te), teH: l.teH, extras: r2(l.extras), desc: r2(l.desc), total: l.total, detalle: l.items.filter(i => !i.diferido).map(incLabel).join('; ') }));
@@ -2239,6 +2284,8 @@ function nomChange(e) {
     return leerArchivo(file).then(texto => { N.chat.file = { nombre: file.name, texto: texto.length > 300_000 ? texto.slice(0, 300_000) + '\n(recortado)' : texto }; nomDraw(); }, showErr);
   }
   if (t.dataset.per !== undefined) { N.payday = t.value; N.confirm = ''; return nomDraw(); }
+  // Aguinaldo: días (15 de inicio; si no es válido, se regresa a 15) y divisor del sueldo diario.
+  if (t.dataset.agui) { const v = +t.value; N.agui[t.dataset.agui] = t.dataset.agui === 'dias' ? (v > 0 && v <= 365 ? v : 15) : v || 7; return nomDraw(); }
   if (t.name === 'cemp') { t.checked ? N.cap.emps.add(+t.value) : N.cap.emps.delete(+t.value); return nomDraw(); }
   if (t.name === 'efectivo') { N.cap.efectivo = t.checked; $('#cprev').textContent = capPreview(); }
   // Incapacidad: al cambiar del / al con el calendario del navegador se vuelve a dibujar el mes con el nuevo rango.
@@ -2291,12 +2338,12 @@ function nomSubmit(e) {
 }
 views.nomina = async tab => {
   if (!N || N.uid !== me.id) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - 1);
-    N = { uid: me.id, payday: null, open: new Set(), confirm: '', edit: null, calcSue: 2200, bonoMes: ymd(d).slice(0, 7),
+    N = { uid: me.id, payday: null, open: new Set(), confirm: '', edit: null, calcSue: 2200, bonoMes: ymd(d).slice(0, 7), agui: { open: false, dias: 15, div: 7, anio: +ymd().slice(0, 4) },
       chat: { msgs: [], cambios: [], draft: '', file: null, busy: false },
       cap: { tipo: 'falta', emps: new Set(), fecha: ymd(), cant: '1', nota: '', efectivo: false }, fil: { emp: '', tipo: '', estado: 'todas' }, bf: { emp: '', monto: '', motivo: '', fecha: ymd() } }; }
   N.d = await api('/api/nomina');
   N.payday ||= N.d.admin ? nextSat(ymd()) : paydayOf(navArea(), ymd());
-  N.tab = tab || N.tab || (N.d.admin ? 'nomina' : 'capturar'); N.edit = null; N.confirm = ''; N.bonoMsg = '';
+  N.tab = tab || N.tab || (N.d.admin ? 'nomina' : 'capturar'); N.edit = null; N.confirm = ''; N.bonoMsg = ''; N.agui.open = false;
   nomDraw();
 };
 

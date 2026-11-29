@@ -117,6 +117,11 @@ App web para **Retrabajos Industriales y Limpiezas Especializadas Polar**: los e
   le pone `payday` = sábado de pago de hoy (si ya se cerró, el siguiente abierto), no el periodo de la fecha de su planta (en Silao caía a la
   semana siguiente). Si ya estaba aplicado sin pagar en otra semana o "para pagar después", volver a aplicarlo lo pasa a esta
   (botón "Pasar a esta nómina"). La app avisa en qué nómina entró y el admin queda viendo esa semana.
+  **Aguinaldo** (pedido del 2026-11-29): botón "Calcular aguinaldo" en la pestaña Nómina (solo admin; `aguinaldoView` / `calcAguinaldo`
+  en `public/app.js`, estado `N.agui`). Solo calcula (no crea incidencias ni toca la base): **15 días** de sueldo (se cambia en la pantalla),
+  proporcional a los días del año desde su ingreso (si entró ese año) hasta el 31 de diciembre. Sueldo diario = pago de la semana (`pagoSemana`;
+  por día = sueldo × días + domingo) **÷ 7 (LFT)** de inicio, o ÷ el divisor de la nómina. Solo empleados activos (los dados de baja van en su
+  finiquito); las faltas no se restan; sin fecha de ingreso = año completo con aviso. Descarga CSV.
   **Tipo de empleado** (`contrato`, `CONTRATOS`): de planta, provisional (temporales: albañiles…) o de confianza (jefes). Los de confianza y sus
   incidencias solo los ve el admin: `nomEmp` / `GET /api/nomina` no se los dan a nadie más (tampoco salen en la plática PL-FOR-25).
   **Dar de baja / Reactivar** (todos los que capturan nómina): pone o quita la fecha de baja; los dados de baja van en su propia lista.
