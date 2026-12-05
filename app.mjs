@@ -197,6 +197,14 @@ const NOM_PESOS = ['bono', 'bono_puntualidad', 'descuento']; // su cantidad es d
 // máximo 8 días; las multas en dinero están prohibidas, art. 107). Descuenta esos días como una falta y quita el bono de puntualidad;
 // el motivo es obligatorio. El cálculo está en NT / amountOf de public/app.js.
 const SANCION_MAX = 8;
+// Incidencias repetidas (pedido del 2026-12-05: una incapacidad se capturó 3 veces y se descontó triple). Choca con lo ya capturado
+// del mismo empleado en la misma fecha si es del mismo tipo o si las dos son ausencias (no puede tener falta e incapacidad el mismo día).
+// La captura avisa (409 con `duplicados`) y solo guarda si se confirma (`duplicar`). Mismo criterio en AUSENCIAS de public/app.js.
+const AUSENCIAS = ['falta', 'permiso_sg', 'permiso_cg', 'incapacidad', 'vacacion', 'sancion'];
+const chocaInc = (a, b) => a === b || (AUSENCIAS.includes(a) && AUSENCIAS.includes(b));
+const NOM_TIPO_L = { falta: 'Falta', retardo: 'Retardo', permiso_sg: 'Permiso sin goce', permiso_cg: 'Permiso con goce', incapacidad: 'Incapacidad',
+  vacacion: 'Vacaciones', te: 'Tiempo extra', dia_extra: 'Día extra / domingo', bono: 'Bono', bono_puntualidad: 'Bono de puntualidad',
+  descuento: 'Descuento / préstamo', sancion: 'Sanción' };
 // Trabajadores de fin de semana (pago por día): no les aplica la LFT en vacaciones ni permisos con goce, y su hora extra es sencilla
 // (esa va en public/app.js, teFormula). Pedido del 2026-11-14. También en NO_POR_DIA de public/app.js.
 const NO_POR_DIA = ['vacacion', 'permiso_cg'];
@@ -991,6 +999,20 @@ export function createApp({ db, files, env = {} }) {
     if (!comprobante) delete data.comprobante;
     return { tipo, fecha: b.fecha, data };
   }
+  // Lo que ya está capturado y choca con esta incidencia (mismo empleado y fecha; ver chocaInc). sinId: la que se está corrigiendo.
+  // Si hay y no viene `duplicar`, se responde 409 con la lista para que la app pregunte "¿Guardar de todos modos?".
+  async function revisaDuplicados(b, tipo, plan, sinId = 0) {
+    if (b.duplicar) return;
+    const dups = [];
+    for (const { e, fechas } of plan) {
+      const ya = await db.all(`SELECT id, tipo, fecha FROM nom_incs WHERE emp_id = ? AND id <> ? AND fecha IN (${fechas.map(() => '?').join(', ')}) ORDER BY fecha, id`, e.id, sinId, ...fechas);
+      for (const r of ya) if (chocaInc(r.tipo, tipo)) dups.push({ id: r.id, empleadoId: e.id, nombre: e.nombre, tipo: r.tipo, fecha: r.fecha });
+    }
+    if (!dups.length) return;
+    const f = s => s.split('-').reverse().join('/');
+    throw Object.assign(httpError(409, `Ya está capturado: ${dups.slice(0, 6).map(d => `${d.nombre}: ${NOM_TIPO_L[d.tipo] || d.tipo} el ${f(d.fecha)}`).join('; ')}${dups.length > 6 ? ` y ${dups.length - 6} más` : ''}`),
+      { extra: { duplicados: dups } });
+  }
 
   const nomRoutes = {
     // Todo lo de nómina que el usuario puede ver. Encargado: su planta y sin montos ni cierres.
@@ -1049,6 +1071,7 @@ export function createApp({ db, files, env = {} }) {
       const plan = emps.map(e => ({ e, fechas: incap ? diasIncap(e, x.fecha, x.data.cantidad) : [x.fecha] }));
       const sinDias = plan.filter(p => !p.fechas.length).map(p => p.e.nombre);
       if (sinDias.length) throw httpError(400, `En esos días no le tocaba trabajar a: ${sinDias.join(', ')} (el domingo es descanso; a los de pago por día solo se les cuentan sábado y domingo)`);
+      await revisaDuplicados(b, x.tipo, plan);
       const cfg = await nomConfig();
       let n = 0;
       for (const { e, fechas } of plan) for (const f of fechas) {
@@ -1068,6 +1091,8 @@ export function createApp({ db, files, env = {} }) {
       const emp = await nomEmp(b.empleadoId ?? r.emp_id, user), x = cleanInc(b, user, { tipo: r.tipo, ...JSON.parse(r.data) });
       delete x.data.tipo;
       if (x.tipo !== r.tipo || emp.id !== r.emp_id) sinLft(x.tipo, [emp]); // las que ya estaban así se pueden seguir corrigiendo
+      // Repetida: solo si cambió tipo, fecha o empleado (las que ya estaban repetidas se pueden corregir sin el aviso).
+      if (x.tipo !== r.tipo || x.fecha !== r.fecha || emp.id !== r.emp_id) await revisaDuplicados(b, x.tipo, [{ e: emp, fechas: [x.fecha] }], r.id);
       const aplicado = admin ? !!b.aplicado : !!r.aplicado;
       if (admin) x.data.aplicadoEn = aplicado ? x.data.aplicadoEn || 'manual' : null;
       if (!x.data.payday || x.fecha !== r.fecha || emp.id !== r.emp_id) x.data.payday = paydayDe(await nomConfig(), emp.planta, x.fecha); // otra fecha: otro periodo
@@ -1748,7 +1773,7 @@ export function createApp({ db, files, env = {} }) {
       return res;
     } catch (e) {
       console.error(e);
-      return json([400, 403, 404, 409, 413].includes(e.code) ? e.code : 500, { error: e.message });
+      return json([400, 403, 404, 409, 413].includes(e.code) ? e.code : 500, { error: e.message, ...e.extra }); // extra: p. ej. duplicados de nómina
     }
   };
 }

@@ -1923,12 +1923,16 @@ const nomTabs = {
     const L = calcSemana(N.payday), total = r2(L.reduce((s, l) => s + l.total, 0));
     const arrN = L.reduce((s, l) => s + l.items.filter(i => i._arr && !i.diferido).length, 0), difN = L.reduce((s, l) => s + l.items.filter(i => i.diferido).length, 0);
     const bonos = bonosPendientes(), menores = L.filter(l => l.menor), tardeN = L.reduce((s, l) => s + l.items.filter(i => i._tarde && !i.diferido).length, 0);
-    const prev = addD(N.payday, -7), prevAb = !semCerrada(prev) && prev <= ymd() && (N.d.cierres || []).some(c => c.payday < prev) ? prev : '';
+    const rep = repetidas(), repL = L.flatMap(l => l.items.filter(i => rep.has(i.id)).map(i => ({ e: l.e, i })));
+    const prev = addD(N.payday, -7), prevAb =!semCerrada(prev) && prev <= ymd() && (N.d.cierres || []).some(c => c.payday < prev) ? prev : '';
     const alert = (cls, b, t, btn = '') => `<div class="rounded-xl p-3 mb-2 flex flex-wrap items-center gap-2 ${cls}"><b>${b}</b><span class="flex-1 min-w-[200px] text-body-md">${t}</span>${btn}</div>`;
     return head + cards([['Total nómina', money(total)], [`Depósito contador +${pct}%`, money(total * (1 + pct / 100))], ['Horas extra', `${L.reduce((s, l) => s + l.teH, 0)} h`], ['Diferidos de semanas pasadas', arrN, arrN]])
       + (bonos.length ? alert(WARN, 'Bonos de puntualidad por aplicar', `Le toca a ${esc(bonos.map(p => `${p.e.nombre} (${MESL[+p.mes.slice(5) - 1]})`).join(', '))}: ${bonos.length > 1 ? 'no tuvieron' : 'no tuvo'} faltas ni retardos y aún no está en nómina.`, '<a href="#/nomina/bonos" class="text-label-md text-primary font-semibold">Aplicar</a>') : '')
       + (menores.length ? alert(BAD, 'Menores de edad', `${esc(menores.map(l => l.e.nombre).join(', '))} tienen tiempo extra o domingo capturado. La LFT prohíbe horas extra y domingos a menores de 18; si se trabajan, se pagan al 200 % adicional.`) : '')
       + (difN ? alert(WARN, `${difN} pago${difN > 1 ? 's' : ''} diferido${difN > 1 ? 's' : ''}`, 'Seguirán apareciendo cada semana hasta que los incluyas.') : '')
+      + (repL.length ? alert(BAD, `${repL.length} incidencia${repL.length > 1 ? 's' : ''} repetida${repL.length > 1 ? 's' : ''}`,
+        `${esc(repL.map(({ e, i }) => `${e.nombre}: ${NT[i.tipo]?.l || i.tipo} el ${fc(i.fecha)}`).join('; '))}. El mismo día ya tiene otra igual (o otra ausencia) y se descontaría o pagaría dos veces. Si son la misma, bórrala antes de cerrar.`,
+        '<a href="#/nomina/incidencias" class="text-label-md text-primary font-semibold">Ir a Incidencias</a>') : '')
       + (tardeN ? alert(WARN, `${tardeN} de semanas ya cerradas`, 'Se capturaron después de cerrar su semana y no entraron en ese cierre; se pagan en esta nómina (las marca el detalle de cada empleado).') : '')
       + (prevAb ? alert(WARN, `La semana ${weekNo(prevAb)} sigue abierta`, `Su pago era el ${fc(prevAb)} y no se ha cerrado. Si ya se pagó, ciérrala para marcar sus incidencias como pagadas.`, '<button type="button" data-act="wk" data-d="-1" class="text-label-md text-primary font-semibold">Ir a esa semana</button>') : '')
       + N.d.areas.map(a => {
@@ -1940,7 +1944,7 @@ const nomTabs = {
             ${td(money(l.base), 1)}${td(l.faltas ? `<span class="text-error">${money(l.faltas)}</span>` : '—', 1)}${td(l.te ? `${money(l.te)}<br><span class="text-[11px] text-on-surface-variant">${l.teH} h</span>` : '—', 1)}
             ${td(l.extras ? money(l.extras) : '—', 1)}${td(l.desc ? `<span class="text-error">${money(l.desc)}</span>` : '—', 1)}${td(`<b>${money(l.total)}</b>`, 1)}</tr>
             ${op ? `<tr><td colspan="7" class="px-3 pb-3 bg-surface-container-low">${l.items.length ? `<ul class="flex flex-col gap-2 pt-2">${l.items.map(i => `<li class="flex flex-wrap items-center gap-2 text-body-md">
-              <span class="text-on-surface-variant">${fc(i.fecha)}</span><b>${esc(incLabel(i))}</b>${i._tarde ? nChip(`capturada después de cerrar la semana del pago ${fc(incPay0(i))}`, WARN) : i._arr ? nChip('diferido de otra semana', WARN) : ''}${i.diferido ? nChip('se paga después') : ''}${i.nota ? `<span class="text-on-surface-variant">${esc(i.nota)}</span>` : ''}
+              <span class="text-on-surface-variant">${fc(i.fecha)}</span><b>${esc(incLabel(i))}</b>${rep.has(i.id) ? nChip('repetida', BAD) : ''}${i._tarde ? nChip(`capturada después de cerrar la semana del pago ${fc(incPay0(i))}`, WARN) : i._arr ? nChip('diferido de otra semana', WARN) : ''}${i.diferido ? nChip('se paga después') : ''}${i.nota ? `<span class="text-on-surface-variant">${esc(i.nota)}</span>` : ''}
               <span class="ml-auto tabular-nums ${i._amt < 0 ? 'text-error' : ''}">${i._amt ? money(i._amt) : ''}</span>${i._amt > 0 ? `<button type="button" data-act="diferir" data-id="${i.id}" class="text-label-sm text-primary font-semibold">${i.diferido ? 'Incluir esta semana' : 'Pagar después'}</button>` : ''}</li>`).join('')}</ul>`
               : '<p class="pt-2 text-body-md text-on-surface-variant">Sin incidencias. Se paga el sueldo base.</p>'}
               <p class="text-[11px] text-on-surface-variant mt-2">Sueldo ${money(+l.e.sueldo || 0)} ${l.e.pago === 'dia' ? 'por día' : 'semanal'} · día ${money(salDiario(l.e))}${pagoDom(l.e) ? ` · domingo ${money(pagoDom(l.e))}` : ''} · ${l.e.pago === 'dia' ? `${+l.e.diasBase || 1} día(s) a la semana · ` : ''}hora extra ${money(teRate(l.e))}${teManual(l.e) ? ' (tarifa propia)' : ''}</p></td></tr>` : ''}`; }).join(''));
@@ -1992,7 +1996,7 @@ const nomTabs = {
   },
 
   incidencias() {
-    const F = N.fil, admin = nomAdmin();
+    const F = N.fil, admin = nomAdmin(), rep = repetidas();
     const L = N.d.incs.filter(i => enSemana(i) && (!F.emp || i.empleadoId === +F.emp) && (!F.tipo || i.tipo === F.tipo) && (F.estado === 'todas' || (F.estado === 'pend' ? !i.aplicado : i.aplicado)))
       .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id - a.id), shown = L.slice(0, 300);
     return perNav() + `<div id="filtros" class="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
@@ -2003,7 +2007,7 @@ const nomTabs = {
     <div class="card divide-y divide-[#f1f5f9]">${shown.map(i => { const e = empById(i.empleadoId), amt = admin && e ? amountOf(i, e) : 0, can = admin || !i.aplicado; return `
       <div class="flex flex-wrap items-start gap-3 p-3">
         <span class="text-body-sm text-on-surface-variant w-24 shrink-0">${fc(i.fecha)}</span>
-        <div class="flex-1 min-w-[180px]"><p class="font-semibold">${esc(e ? e.nombre : '(empleado borrado)')} · ${esc(incLabel(i))}</p>
+        <div class="flex-1 min-w-[180px]"><p class="font-semibold">${esc(e ? e.nombre : '(empleado borrado)')} · ${esc(incLabel(i))} ${rep.has(i.id) ? nChip('repetida: ese día ya tiene otra', BAD) : ''}</p>
           <p class="text-body-sm text-on-surface-variant">${i.nota ? esc(i.nota) + ' · ' : ''}${i.aplicado ? (i.efectivo ? 'Pagado en efectivo' : 'Pagado en la semana del ' + fc(i.aplicadoEn)) : i.diferido ? 'Pendiente · se paga después' : incPay(i) !== incPay0(i) ? `Pendiente · esta semana ya se cerró: entra en la nómina del pago ${fc(incPay(i))}` : 'Pendiente'}${i.creadoPor ? ' · capturó ' + esc(i.creadoPor) : ''}</p></div>
         ${amt ? `<span class="tabular-nums ${amt < 0 ? 'text-error' : ''}">${money(amt)}</span>` : ''}
         ${can ? `<div class="flex gap-3"><button type="button" data-act="editinc" data-id="${i.id}" class="text-label-sm text-primary font-semibold">Editar</button>
@@ -2227,16 +2231,43 @@ function nomDraw() {
     <h1 class="${WIDE ? 'text-3xl font-bold' : 'text-2xl font-semibold'} tracking-tight">Nómina</h1>
     <p class="text-sm text-on-surface-variant mb-3">${nomAdmin() ? 'Todas las plantas · solo tú ves sueldos y totales' : `Planta ${esc(me.plant || '')} · captura de personal (los montos solo los ve el administrador)`}</p>
     <nav class="flex gap-1 overflow-x-auto border-b border-[#e2e8f0] mb-4" role="tablist">${tabs.map(([k, l]) => `<a href="#/nomina/${k}" role="tab" aria-selected="${N.tab === k}" class="px-3 py-2.5 whitespace-nowrap text-label-lg border-b-[3px] ${N.tab === k ? 'border-primary text-primary' : 'border-transparent text-on-surface-variant'}">${l}${k === 'bonos' && pend ? ` <span class="chip bg-tertiary text-white !px-1.5">${pend}</span>` : ''}</a>`).join('')}</nav>
-    <p id="err" class="text-sm text-error hidden mb-2" role="alert"></p>
+    <p id="err" class="text-sm text-error hidden mb-2" role="alert"></p><div id="dup"></div>
     ${N.edit ? nomEditForm() : nomTabs[N.tab]()}</div>`;
+  N.dup = null; // el aviso de repetida es de la pantalla que se tenía; al redibujar ya no aplica
   const root = $('#nom'), ef = $('#empForm');
   if (ef) { const live = () => { empDeriv(ef); empNac(ef); }; live(); ef.oninput = ef.onchange = live; }
   root.onclick = nomClick; root.onchange = nomChange; root.oninput = nomInput; root.onsubmit = nomSubmit;
 }
 // Guarda y vuelve a cargar los datos (con lo que el servidor deja ver).
+// Si el servidor avisa que la incidencia ya está capturada (409 + duplicados), se pregunta sin redibujar (lo escrito se queda)
+// y "Guardar de todos modos" vuelve a mandar lo mismo con duplicar: true.
 async function nomSave(path, data, after) {
-  try { await api(path, data); N.d = await api('/api/nomina'); after?.(); nomDraw(); }
-  catch (err) { showErr(err); }
+  try { await api(path, data); N.dup = null; N.d = await api('/api/nomina'); after?.(); nomDraw(); }
+  catch (err) {
+    if (!err.data?.duplicados) return showErr(err);
+    N.dup = { path, data, after };
+    const box = $('#dup'), btn = $('#nom form .btn-primary');
+    if (btn) btn.disabled = false;
+    box.innerHTML = `<div class="rounded-xl p-4 mb-4 ${WARN}" role="alert"><p class="font-semibold flex items-center gap-2"><span class="material-symbols-outlined">content_copy</span>Esto ya está capturado</p>
+      <ul class="list-disc pl-6 my-2 text-body-md">${err.data.duplicados.map(d => `<li><b>${esc(d.nombre)}</b>: ${esc(NT[d.tipo]?.l || d.tipo)} el ${esc(fc(d.fecha))}</li>`).join('')}</ul>
+      <p class="text-body-md mb-3">Si es la misma, no la vuelvas a guardar: se descontaría o pagaría dos veces. Guárdala solo si es otra distinta.</p>
+      <div class="flex flex-wrap gap-2"><button type="button" data-act="dupno" class="btn btn-primary">No guardar</button>
+        <button type="button" data-act="dupok" class="btn border-[1.5px] border-[#cbd5e1]">Sí es otra, guardar de todos modos</button></div></div>`;
+    box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+}
+// Incidencias repetidas ya guardadas (antes de este aviso): mismo empleado y fecha, mismo tipo o las dos ausencias (como chocaInc de
+// app.mjs). Se marca cada una menos la primera que se capturó, para borrar las de más.
+const AUSENCIAS = ['falta', 'permiso_sg', 'permiso_cg', 'incapacidad', 'vacacion', 'sancion'];
+const chocaInc = (a, b) => a === b || (AUSENCIAS.includes(a) && AUSENCIAS.includes(b));
+function repetidas() {
+  const out = new Set(), vistos = new Map();
+  for (const i of [...N.d.incs].sort((a, b) => a.id - b.id)) {
+    const k = i.empleadoId + '|' + i.fecha, ant = vistos.get(k) || [];
+    if (ant.some(t => chocaInc(t, i.tipo))) out.add(i.id);
+    vistos.set(k, [...ant, i.tipo]);
+  }
+  return out;
 }
 async function nomClick(e) {
   const b = e.target.closest('[data-act]');
@@ -2247,6 +2278,9 @@ async function nomClick(e) {
   else if (a === 'bmes') { const [y, m] = N.bonoMes.split('-').map(Number); N.bonoMes = ymd(new Date(y, m - 1 + Number(b.dataset.d), 1)).slice(0, 7); }
   else if (a === 'toggle') N.open.has(id) ? N.open.delete(id) : N.open.add(id);
   else if (a === 'confirm') N.confirm = b.dataset.c;
+  // Aviso de incidencia repetida: no guardar (se queda lo escrito) o guardar de todos modos.
+  else if (a === 'dupno') { N.dup = null; $('#dup').innerHTML = ''; return; }
+  else if (a === 'dupok') { const d = N.dup; if (!d) return; b.disabled = true; return nomSave(d.path, { ...d.data, duplicar: true }, d.after); }
   else if (a === 'cancel') { N.confirm = ''; N.edit = null; }
   else if (a === 'ctipo') { N.cap.tipo = b.dataset.t; N.cap.cant = NT[b.dataset.t].u === '$' ? '' : '1'; N.cap.efectivo = false;
     if (b.dataset.t === 'incapacidad') Object.assign(N.cap, { hasta: N.cap.fecha, calMes: N.cap.fecha.slice(0, 7), pick: false, comp: '' }); }

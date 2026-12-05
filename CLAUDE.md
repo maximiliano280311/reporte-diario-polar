@@ -90,6 +90,12 @@ App web para **Retrabajos Industriales y Limpiezas Especializadas Polar**: los e
   La semana cerrada avisa cuáles quedaron fuera (`trasCierre`), la nueva las marca ("capturada después de cerrar…") y Capturar /
   Incidencias siguen listando por su periodo natural. Al cerrar, `cierreAvisos()` advierte si aún no llega el día de pago o si la semana
   anterior sigue abierta; la vista de una semana abierta avisa si la anterior no se cerró.
+  **Incidencias repetidas** (pedido del 2026-12-05: una incapacidad se capturó 3 veces y se descontó triple): al capturar o al cambiarle
+  tipo/fecha/empleado, el servidor revisa si el mismo empleado ya tiene ese día una del **mismo tipo** o, si las dos son **ausencias**
+  (`AUSENCIAS`: falta, permisos, incapacidad, vacaciones, sanción), otra ausencia (`revisaDuplicados` / `chocaInc` en `app.mjs`). Si hay,
+  responde 409 con `duplicados` y la app pregunta "Esto ya está capturado" → "No guardar" / "Sí es otra, guardar de todos modos"
+  (reenvía con `duplicar: true`; `nomSave`, caja `#dup`, sin redibujar para no perder lo escrito). Las repetidas que ya estaban
+  (`repetidas()` en `public/app.js`: todas menos la primera capturada) salen con aviso rojo en la semana de Nómina y chip en Incidencias.
   Capturar e Incidencias tienen selector de periodo de pago para todos (`perNav`: flechas + lista con cuántas incidencias tiene cada periodo; el encargado recibe solo `inicio`/`desfase` de la config, sin montos).
   **Asistente IA** (pestaña solo admin, `POST /api/nomina/ai`): chat que acepta Excel .xlsx o CSV (se leen en el navegador sin librerías,
   `leerArchivo`) y **solo propone** altas/cambios de empleados e incidencias (`cleanNomCambios`); el admin edita o quita cada propuesta y

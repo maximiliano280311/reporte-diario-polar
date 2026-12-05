@@ -231,10 +231,20 @@ assert.equal(nom.incs.find(i => i.tipo === 'falta').cantidad, 1);
 assert.equal((await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 1 }, beto2)).status, 400); // sin motivo
 assert.equal((await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 9, nota: 'X' }, beto2)).status, 400); // más de 8 días
 assert.equal((await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 1.5, nota: 'X' }, beto2)).status, 400); // días completos
-await ok('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 2, nota: 'Sin equipo de protección' }, beto2);
+// Repetidas: Luis ya tiene falta hoy → otra falta o una sanción (las dos son ausencias) avisan con 409 y solo se guardan confirmando.
+const dupF = await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'falta', fecha: hoy, cantidad: 1 }, beto2);
+assert.equal(dupF.status, 409); assert.deepEqual(dupF.data.duplicados.map(d => [d.empleadoId, d.tipo, d.fecha]), [[luis.id, 'falta', hoy]]);
+const sanc = { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 2, nota: 'Sin equipo de protección' };
+assert.equal((await call('POST', '/api/nomina/inc', sanc, beto2)).status, 409);
+await ok('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'retardo', fecha: hoy, cantidad: 1 }, beto2); // retardo no choca con la falta
+await ok('POST', '/api/nomina/inc', { ...sanc, duplicar: true }, beto2);
 const sancion = (await ok('GET', '/api/nomina', null, beto2)).data.incs.find(i => i.tipo === 'sancion');
 assert.deepEqual([sancion.cantidad, sancion.nota], [2, 'Sin equipo de protección']);
 assert.equal((await call('POST', '/api/nomina/inc/edit', { id: sancion.id, fecha: hoy, cantidad: 2, nota: '' }, beto2)).status, 400); // al corregir sigue pidiendo motivo
+await ok('POST', '/api/nomina/inc/edit', { id: sancion.id, fecha: hoy, cantidad: 3, nota: 'Reincidente' }, beto2); // misma fecha y tipo: sin aviso
+const ret = (await ok('GET', '/api/nomina', null, beto2)).data.incs.find(i => i.tipo === 'retardo');
+assert.equal((await call('POST', '/api/nomina/inc/edit', { id: ret.id, tipo: 'falta', fecha: hoy, cantidad: 1 }, admin)).status, 409); // pasarlo a falta choca
+await ok('POST', '/api/nomina/inc/delete', { id: ret.id }, beto2);
 await ok('POST', '/api/nomina/inc/delete', { id: sancion.id }, beto2);
 // Al editar el bono el encargado no puede cambiar el monto.
 await ok('POST', '/api/nomina/inc/edit', { id: bono.id, fecha: hoy, cantidad: 99999, nota: 'Urgente 2' }, beto2);
@@ -265,6 +275,9 @@ const incap7 = { emps: [semQ.id, finde.id], tipo: 'incapacidad', fecha: '2026-11
 assert.equal((await call('POST', '/api/nomina/inc', incap7, beto2)).status, 400); // falta decir si trae comprobante
 assert.equal((await call('POST', '/api/nomina/inc', { ...incap7, comprobante: 'Tal vez' }, beto2)).status, 400);
 await ok('POST', '/api/nomina/inc', { ...incap7, comprobante: 'Sí' }, beto2);
+// La misma incapacidad otra vez (así se descontó triple en producción): avisa con cada día repetido y no guarda nada.
+const dupI = await call('POST', '/api/nomina/inc', { ...incap7, comprobante: 'Sí' }, beto2);
+assert.equal(dupI.status, 409); assert.equal(dupI.data.duplicados.length, 8); // 6 del semanal + 2 del de fin de semana
 const incapDe = async id => (await ok('GET', '/api/nomina', null, admin)).data.incs.filter(i => i.empleadoId === id && i.tipo === 'incapacidad').sort((a, b) => a.fecha.localeCompare(b.fecha));
 const iSem = await incapDe(semQ.id);
 assert.deepEqual(iSem.map(i => i.fecha), ['2026-11-09', '2026-11-10', '2026-11-11', '2026-11-12', '2026-11-13', '2026-11-14']); // el domingo es descanso
