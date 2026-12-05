@@ -191,8 +191,12 @@ const QFORMS = {
 // El admin ve todo (pestaña Nómina, sueldos, cierres). El encargado con acceso (users.nomina = 1) captura y consulta
 // solo su planta y nunca recibe montos: el servidor quita sueldos y la cantidad de las incidencias en pesos.
 const NOM_AREAS = [...PLANTS, 'Administración'];
-const NOM_TIPOS = ['falta', 'retardo', 'permiso_sg', 'permiso_cg', 'incapacidad', 'vacacion', 'te', 'dia_extra', 'bono', 'bono_puntualidad', 'descuento'];
+const NOM_TIPOS = ['falta', 'retardo', 'permiso_sg', 'permiso_cg', 'incapacidad', 'vacacion', 'te', 'dia_extra', 'bono', 'bono_puntualidad', 'descuento', 'sancion'];
 const NOM_PESOS = ['bono', 'bono_puntualidad', 'descuento']; // su cantidad es dinero
+// Sanción (pedido del 2026-12-05): suspensión sin goce de sueldo por una falta de disciplina, en días completos (LFT art. 423 fr. X:
+// máximo 8 días; las multas en dinero están prohibidas, art. 107). Descuenta esos días como una falta y quita el bono de puntualidad;
+// el motivo es obligatorio. El cálculo está en NT / amountOf de public/app.js.
+const SANCION_MAX = 8;
 // Trabajadores de fin de semana (pago por día): no les aplica la LFT en vacaciones ni permisos con goce, y su hora extra es sencilla
 // (esa va en public/app.js, teFormula). Pedido del 2026-11-14. También en NO_POR_DIA de public/app.js.
 const NO_POR_DIA = ['vacacion', 'permiso_cg'];
@@ -975,6 +979,8 @@ export function createApp({ db, files, env = {} }) {
     if (!(cantidad > 0) || cantidad > 1_000_000) throw httpError(400, 'Revisa la cantidad');
     const nota = String(b.nota ?? '').trim().slice(0, 240);
     if (tipo === 'bono' && !nota) throw httpError(400, 'Escribe por qué se le da el bono');
+    if (tipo === 'sancion' && !nota) throw httpError(400, 'Escribe el motivo de la sanción');
+    if (tipo === 'sancion' && (!Number.isInteger(cantidad) || cantidad > SANCION_MAX)) throw httpError(400, `La sanción va en días completos sin goce de sueldo (de 1 a ${SANCION_MAX}, LFT art. 423)`);
     // "Ya se le pagó en efectivo": solo el admin y solo en lo que suma (queda registrado como pagado).
     const efectivo = admin ? !!b.efectivo && ['te', 'dia_extra', 'bono'].includes(tipo) : !!old?.efectivo;
     // Incapacidad: ¿trae comprobante? Sí → el día se paga al 50 %; No → no se paga (pedido del 2026-11-14). Obligatorio al capturar;
@@ -1159,7 +1165,8 @@ export function createApp({ db, files, env = {} }) {
         'A los de pago "dia" (fin de semana) no les aplica la LFT: no se les capturan vacacion ni permiso_cg y su hora extra es sencilla. teModo: "auto" (hora extra por fórmula) o "manual" (te = pago por hora extra). ' +
         'Clases de incidencia y su cantidad: falta (días), retardo (veces), permiso_sg = permiso sin goce (días), permiso_cg = permiso con goce (días), incapacidad (días: fecha = primer día y cantidad = días que dio el IMSS, en una sola incidencia; el sistema la reparte sola por día; ' +
         'lleva "comprobante": "Sí" si trae comprobante (se paga al 50 %) o "No" (no se paga); si no lo sabes, déjalo vacío y pregúntalo en la respuesta), ' +
-        'vacacion (días), te = tiempo extra (horas), dia_extra = día extra o domingo (días; a los de contrato "planta" con pago "semana" un domingo se les paga una cantidad fija, y si además llevan bono va aparte como bono), bono (pesos, la nota con el motivo es obligatoria), descuento (pesos). ' +
+        'vacacion (días), te = tiempo extra (horas), dia_extra = día extra o domingo (días; a los de contrato "planta" con pago "semana" un domingo se les paga una cantidad fija, y si además llevan bono va aparte como bono), bono (pesos, la nota con el motivo es obligatoria), descuento (pesos), ' +
+        `sancion = sanción disciplinaria: suspensión sin goce de sueldo (días completos de 1 a ${SANCION_MAX}; fecha = primer día; la nota con el motivo es obligatoria; las multas en dinero no se permiten). ` +
         'curp: la CURP de 18 caracteres; nacimiento: fecha de nacimiento. Para dar de alta a alguien hacen falta su CURP y su fecha de nacimiento: si no vienen, dilo en la respuesta. ' +
         'Fechas en AAAA-MM-DD; si en el Excel vienen como número de serie, conviértelas (número de días desde 1899-12-30). ' +
         'Usa el id del empleado cuando el nombre coincida con uno existente (aunque varíen mayúsculas o acentos); si no existe, propón darlo de alta antes. ' +

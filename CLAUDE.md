@@ -117,6 +117,11 @@ App web para **Retrabajos Industriales y Limpiezas Especializadas Polar**: los e
   le pone `payday` = sábado de pago de hoy (si ya se cerró, el siguiente abierto), no el periodo de la fecha de su planta (en Silao caía a la
   semana siguiente). Si ya estaba aplicado sin pagar en otra semana o "para pagar después", volver a aplicarlo lo pasa a esta
   (botón "Pasar a esta nómina"). La app avisa en qué nómina entró y el admin queda viendo esa semana.
+  **Sanción** (pedido del 2026-12-05): tipo `sancion`, botón "Sanción" en Capturar (todos los que capturan). Es una **suspensión sin goce
+  de sueldo** por falta de disciplina: fecha = primer día y **días completos de 1 a 8** (LFT art. 423 fr. X; `SANCION_MAX` en `app.mjs` y
+  `public/app.js`), **motivo obligatorio** (`cleanInc`, también al corregir). Se descuenta como una falta (sueldo diario × días, columna
+  Faltas de la nómina) y quita el bono de puntualidad del mes (`quita`). No hay sanción en dinero (la LFT prohíbe multas, art. 107).
+  El asistente IA también la propone (`sancion`).
   **Aguinaldo** (pedido del 2026-11-29): botón "Calcular aguinaldo" en la pestaña Nómina (solo admin; `aguinaldoView` / `calcAguinaldo`
   en `public/app.js`, estado `N.agui`). Solo calcula (no crea incidencias ni toca la base): **15 días** de sueldo (se cambia en la pantalla),
   proporcional a los días del año desde su ingreso (si entró ese año) hasta el 31 de diciembre. Sueldo diario = pago de la semana (`pagoSemana`;

@@ -227,6 +227,15 @@ nom = (await ok('GET', '/api/nomina', null, beto2)).data;
 const bono = nom.incs.find(i => i.tipo === 'bono');
 assert.equal(bono.cantidad, undefined);
 assert.equal(nom.incs.find(i => i.tipo === 'falta').cantidad, 1);
+// Sanción: suspensión sin goce, días completos de 1 a 8 y con motivo (la captura el encargado y ve los días).
+assert.equal((await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 1 }, beto2)).status, 400); // sin motivo
+assert.equal((await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 9, nota: 'X' }, beto2)).status, 400); // más de 8 días
+assert.equal((await call('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 1.5, nota: 'X' }, beto2)).status, 400); // días completos
+await ok('POST', '/api/nomina/inc', { emps: [luis.id], tipo: 'sancion', fecha: hoy, cantidad: 2, nota: 'Sin equipo de protección' }, beto2);
+const sancion = (await ok('GET', '/api/nomina', null, beto2)).data.incs.find(i => i.tipo === 'sancion');
+assert.deepEqual([sancion.cantidad, sancion.nota], [2, 'Sin equipo de protección']);
+assert.equal((await call('POST', '/api/nomina/inc/edit', { id: sancion.id, fecha: hoy, cantidad: 2, nota: '' }, beto2)).status, 400); // al corregir sigue pidiendo motivo
+await ok('POST', '/api/nomina/inc/delete', { id: sancion.id }, beto2);
 // Al editar el bono el encargado no puede cambiar el monto.
 await ok('POST', '/api/nomina/inc/edit', { id: bono.id, fecha: hoy, cantidad: 99999, nota: 'Urgente 2' }, beto2);
 // Editar empleado (encargado) conserva el sueldo que puso el admin.

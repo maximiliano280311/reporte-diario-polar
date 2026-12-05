@@ -1506,8 +1506,12 @@ const NT = {
   te: { l: 'Tiempo extra', u: 'horas', s: 1, b: 'hora' }, dia_extra: { l: 'Día extra / domingo', u: 'días', s: 1, b: 'dia' },
   bono: { l: 'Bono', u: '$', s: 1, b: 'monto' }, bono_puntualidad: { l: 'Bono de puntualidad', u: '$', s: 1, b: 'monto' },
   descuento: { l: 'Descuento / préstamo', u: '$', s: -1, b: 'monto' },
+  // Sanción (pedido del 2026-12-05): suspensión sin goce de sueldo, días completos de 1 a 8 (LFT art. 423 fr. X; SANCION_MAX en app.mjs).
+  // Se descuenta como falta, quita el bono de puntualidad y el motivo es obligatorio.
+  sancion: { l: 'Sanción', u: 'días', s: -1, b: 'dia', quita: 1 },
 };
-const CAP_TIPOS = ['falta', 'te', 'dia_extra', 'vacacion', 'retardo', 'permiso_cg', 'permiso_sg', 'incapacidad', 'bono', 'descuento'];
+const CAP_TIPOS = ['falta', 'te', 'dia_extra', 'vacacion', 'retardo', 'permiso_cg', 'permiso_sg', 'incapacidad', 'bono', 'descuento', 'sancion'];
+const SANCION_MAX = 8;
 const MOTIVOS = ['Productividad', 'Terminar trabajo urgente', 'Trabajo en fin de semana', 'Apoyo en otra planta', 'Desempeño del mes'];
 const MESL = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 const DOWL = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
@@ -1674,7 +1678,7 @@ function calcSemana(payday) {
       i._amt = amountOf(i, e); i._arr = incPay(i) < payday;
       if (i.diferido) continue;
       if (i._arr) L.arr += i._amt;
-      if (['falta', 'permiso_sg', 'incapacidad'].includes(i.tipo)) L.faltas += i._amt;
+      if (['falta', 'permiso_sg', 'incapacidad', 'sancion'].includes(i.tipo)) L.faltas += i._amt;
       else if (i.tipo === 'te') { L.te += i._amt; L.teH += +i.cantidad || 0; }
       else if (i.tipo === 'descuento') L.desc += i._amt;
       else if (i._amt > 0) L.extras += i._amt;
@@ -1944,10 +1948,14 @@ const nomTabs = {
             + `<div class="col-span-2"><p class="text-label-md text-on-surface-variant mb-2">¿Trae comprobante? <span class="text-error">*</span></p>
               <div class="flex flex-wrap gap-2" role="group" aria-label="¿Trae comprobante?">${[['Sí', 'Sí trae · se paga al 50 %'], ['No', 'No trae · no se paga']].map(([v, l]) =>
                 `<button type="button" data-act="ccomp" data-v="${v}" aria-pressed="${c.comp === v}" class="px-3 py-2 rounded-full text-label-md border-[1.5px] ${c.comp === v ? 'bg-primary text-white border-primary' : 'border-[#cbd5e1]'}">${l}</button>`).join('')}</div></div>`
+          : c.tipo === 'sancion' // suspensión sin goce: primer día y días completos (1 a 8)
+            ? labeled({ label: 'Fecha (primer día)', required: true }, `<input class="input" type="date" name="fecha" value="${esc(c.fecha)}" required>`)
+              + labeled({ label: `Días sin goce de sueldo (1 a ${SANCION_MAX})`, required: true }, `<input class="input" type="number" name="cant" min="1" max="${SANCION_MAX}" step="1" value="${esc(c.cant)}" required inputmode="numeric">`)
           : labeled({ label: `Fecha${c.tipo === 'vacacion' ? ' (primer día)' : ''}`, required: true }, `<input class="input" type="date" name="fecha" value="${esc(c.fecha)}" required>`)
             + labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})`, required: true }, `<input class="input" type="number" name="cant" min="0" step="${t.u === '$' ? 1 : 0.5}" value="${esc(c.cant)}" required inputmode="decimal">`)}
-        ${labeled({ label: c.tipo === 'bono' ? '¿Por qué se le da el bono?' : 'Nota', required: c.tipo === 'bono', wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(c.nota)}" ${c.tipo === 'bono' ? 'required' : ''} placeholder="${c.tipo === 'te' ? 'Ej. Procesando material de Summit Silao' : c.tipo === 'falta' ? 'Ej. Se reportó enfermo, no trajo receta' : c.tipo === 'incapacidad' ? 'Ej. Folio de la incapacidad del IMSS' : 'Detalle opcional'}">`)}
+        ${(req => labeled({ label: c.tipo === 'bono' ? '¿Por qué se le da el bono?' : c.tipo === 'sancion' ? 'Motivo de la sanción' : 'Nota', required: req, wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(c.nota)}" ${req ? 'required' : ''} placeholder="${c.tipo === 'te' ? 'Ej. Procesando material de Summit Silao' : c.tipo === 'falta' ? 'Ej. Se reportó enfermo, no trajo receta' : c.tipo === 'incapacidad' ? 'Ej. Folio de la incapacidad del IMSS' : c.tipo === 'sancion' ? 'Ej. No usó su equipo de protección después de dos llamadas de atención' : 'Detalle opcional'}">`))(['bono', 'sancion'].includes(c.tipo))}
       </div>
+      ${c.tipo === 'sancion' ? `<p class="text-body-sm text-on-surface-variant">Sanción = suspensión <b>sin goce de sueldo</b> por una falta de disciplina: esos días no se pagan (se descuentan como falta) y quita el bono de puntualidad del mes. La LFT permite de 1 a ${SANCION_MAX} días (art. 423) y prohíbe las multas en dinero (art. 107).</p>` : ''}
       ${nomAdmin() && t.s > 0 ? `<label class="flex items-center gap-2 text-body-md"><input type="checkbox" name="efectivo" ${c.efectivo ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya se le pagó en efectivo (queda registrado, no suma a la nómina)</label>` : ''}
       ${!nomAdmin() && t.u === '$' ? '<p class="text-body-sm text-on-surface-variant">El monto queda guardado para el administrador; después ya no se muestra.</p>' : ''}
       ${c.tipo === 'dia_extra' ? `<p class="text-body-sm text-on-surface-variant">Empleados de planta: si la fecha es domingo se les paga ${nomAdmin() && P().dom ? `<b>${money(P().dom)}</b> por domingo` : 'el pago fijo del domingo'}. Si además llevan bono, captúralo aparte en <b>Bono</b>.</p>` : ''}
@@ -2107,6 +2115,7 @@ function capPreview() {
         : ` ${c.comp === 'Sí' ? 'Con comprobante esos días se pagan al 50 %' : 'Sin comprobante esos días no se pagan'}: ${nomAdmin() ? `descuenta ${money(Math.abs(tot))}` : 'descuenta en la nómina'} y quita el bono de puntualidad del mes.`)
       + (pays.length ? ` Queda en ${pays.length > 1 ? 'las semanas' : 'la semana'} del pago ${pays.map(fc).join(', ')}.` : '');
   }
+  if (c.tipo === 'sancion' && !(Number.isInteger(+c.cant) && +c.cant >= 1 && +c.cant <= SANCION_MAX)) return `La sanción va en días completos, de 1 a ${SANCION_MAX}.`;
   if (!t.s) return `${n} · sin efecto en dinero${t.quita ? ' · quita el bono de puntualidad del mes' : ''}.${wk}`;
   if (!nomAdmin()) return `${n} · ${t.s < 0 ? 'descuenta' : 'suma'} en la nómina.${wk}`;
   const tot = [...c.emps].reduce((s, id) => { const e = empById(id); return e ? s + amountOf({ tipo: c.tipo, cantidad: +c.cant || 0, fecha: c.fecha }, e) : s; }, 0);
@@ -2121,9 +2130,9 @@ function nomEditForm() {
       ${labeled({ label: 'Empleado', wide: true }, sel('name="empleadoId"', nomEmps(true).map(e => [e.id, e.nombre]), x.empleadoId))}
       ${admin ? labeled({ label: 'Tipo' }, sel('name="tipo"', Object.entries(NT).map(([k, v]) => [k, v.l]), x.tipo)) : labeled({ label: 'Tipo' }, `<input class="input" value="${esc(t.l)}" disabled>`)}
       ${labeled({ label: 'Fecha' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)}
-      ${x.cantidad != null ? labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})` }, `<input class="input" type="number" name="cantidad" step="0.5" min="0" value="${esc(x.cantidad)}" required>`) : ''}
+      ${x.cantidad != null ? labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})` }, `<input class="input" type="number" name="cantidad" step="${x.tipo === 'sancion' ? 1 : 0.5}" min="0" ${x.tipo === 'sancion' ? `max="${SANCION_MAX}"` : ''} value="${esc(x.cantidad)}" required>`) : ''}
       ${x.tipo === 'incapacidad' ? labeled({ label: '¿Trae comprobante?' }, sel('name="comprobante"', [...(x.comprobante ? [] : [['', 'Sin dato (no se paga)']]), ['Sí', 'Sí · se paga al 50 %'], ['No', 'No · no se paga']], x.comprobante || '')) : ''}
-      ${labeled({ label: 'Nota', wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(x.nota || '')}">`)}
+      ${labeled({ label: x.tipo === 'sancion' ? 'Motivo de la sanción' : 'Nota', wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(x.nota || '')}">`)}
       ${admin ? `<label class="col-span-2 flex items-center gap-2 text-body-md"><input type="checkbox" name="aplicado" ${x.aplicado ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya pagada / aplicada</label>` : ''}
       <div class="col-span-2 flex justify-end gap-2">${back}<button class="btn btn-primary">Guardar</button></div></form>`;
   }
@@ -2319,6 +2328,7 @@ function nomSubmit(e) {
       if (+c.cant > INCAP_MAX) return showErr(new Error(`La incapacidad puede ser de máximo ${INCAP_MAX} días`));
       if (!c.comp) return showErr(new Error('Indica si trae comprobante (Sí: se paga al 50 %; No: no se paga)'));
     }
+    if (c.tipo === 'sancion' && !(Number.isInteger(+c.cant) && +c.cant >= 1 && +c.cant <= SANCION_MAX)) return showErr(new Error(`La sanción va en días completos sin goce de sueldo, de 1 a ${SANCION_MAX}`));
     f.querySelector('.btn-primary').disabled = true;
     return nomSave('/api/nomina/inc', { emps: [...c.emps], tipo: c.tipo, fecha: c.fecha, cantidad: +c.cant, nota: c.nota.trim(), efectivo: c.efectivo,
       ...(c.tipo === 'incapacidad' && { comprobante: c.comp }) },
