@@ -1612,19 +1612,28 @@ function paydayOf(area, f) {
 }
 const navArea = () => me.plant && N.d.areas.includes(me.plant) ? me.plant : N.d.areas[0];
 // Periodo de la incidencia: el que guardó el servidor al capturarla (las viejas sin él se calculan por su fecha).
-const incPay = i => i.payday || paydayOf(empById(i.empleadoId)?.planta || navArea(), i.fecha);
-const enSemana = i => incPay(i) === N.payday;
+const incPay0 = i => i.payday || paydayOf(empById(i.empleadoId)?.planta || navArea(), i.fecha);
+// Si esa semana ya se cerró y la incidencia no se pagó (se capturó después del cierre), pasa a la siguiente nómina abierta para que
+// no se pierda (pedido del 2026-12-05: la semana 49 se cerró antes de tiempo y lo capturado después no salía). Solo el admin recibe
+// los cierres; si se reabre la semana, la incidencia regresa a ella.
+const semCerrada = p => (N.d.cierres || []).some(c => c.payday === p);
+const abiertaDesde = p => { while (semCerrada(p)) p = addD(p, 7); return p; };
+const incPay = i => i.aplicado ? incPay0(i) : abiertaDesde(incPay0(i));
+// Capturadas después de cerrar la semana del pago p (no van en ese cierre).
+const trasCierre = p => N.d.incs.filter(i => !i.aplicado && incPay0(i) === p && incPay(i) !== p);
+// Capturar e Incidencias listan por la semana de su fecha (aunque ya se haya cerrado y se pague en la siguiente).
+const enSemana = i => incPay0(i) === N.payday;
 // Selector de semana para Capturar e Incidencias (todos los usuarios): cada incidencia vive en la semana de su fecha.
 const perNav = () => { const hoy = paydayOf(navArea(), ymd()), arrow = (d, ic, l) => `<button type="button" data-act="wk" data-d="${d}" class="btn border-[1.5px] border-[#cbd5e1] !px-3 shrink-0" aria-label="${l}"><span class="material-symbols-outlined">${ic}</span></button>`;
   return `<div class="mb-4"><p class="text-label-md text-on-surface-variant mb-1">Periodo de pago</p>
     <div class="flex items-center gap-2">${arrow(-1, 'chevron_left', 'Anterior')}
-    <select data-per class="input flex-1 min-w-0" aria-label="Periodo de pago">${perList(hoy).map(p => { const n = N.d.incs.filter(i => incPay(i) === p).length;
+    <select data-per class="input flex-1 min-w-0" aria-label="Periodo de pago">${perList(hoy).map(p => { const n = N.d.incs.filter(i => incPay0(i) === p).length;
       return `<option value="${p}" ${p === N.payday ? 'selected' : ''}>Semana ${weekNo(p)} · pago ${fc(p)}${p === hoy ? ' (actual)' : ''}${n ? ` · ${n} incidencia${n > 1 ? 's' : ''}` : ''}</option>`; }).join('')}</select>
     ${arrow(1, 'chevron_right', 'Siguiente')}</div>
     <p class="text-body-sm text-on-surface-variant mt-1">${N.d.areas.map(a => { const q = periodo(a, N.payday); return `${esc(a)}: del <b>${fc(q.ini)}</b> al <b>${fc(q.fin)}</b>`; }).join(' · ')}
       ${N.payday === hoy ? '· semana actual' : '· <button type="button" data-act="wkhoy" class="text-primary font-semibold">Ir a esta semana</button>'}</p></div>`; };
 // Periodos para elegir: los que tienen incidencias guardadas + las últimas 8 semanas y las 2 siguientes.
-const perList = hoy => [...new Set([...N.d.incs.map(incPay), N.payday, ...Array.from({ length: 11 }, (_, k) => addD(hoy, 7 * (2 - k)))])].sort().reverse();
+const perList = hoy => [...new Set([...N.d.incs.map(incPay0), N.payday, ...Array.from({ length: 11 }, (_, k) => addD(hoy, 7 * (2 - k)))])].sort().reverse();
 // Pago de una semana completa. Por día: sueldo × días que trabaja; con pago del domingo, uno de esos días es el domingo (sábado y domingo = sábado + domingo).
 const pagoSemana = e => e.pago === 'dia' ? (pagoDom(e) ? (+e.sueldo || 0) * ((+e.diasBase || 1) - 1) + pagoDom(e) : (+e.sueldo || 0) * (+e.diasBase || 1)) : +e.sueldo || 0;
 // Aguinaldo (LFT art. 87; pedido del 2026-11-29): 15 días de sueldo (se pueden cambiar en la pantalla), proporcional a los días del año
@@ -1661,6 +1670,14 @@ function aguinaldoView() {
       <span class="flex-1"></span><button type="button" data-act="aguicerrar" class="btn border-[1.5px] border-[#cbd5e1]">Volver a la nómina</button></div>
     <p class="text-body-sm text-on-surface-variant mt-3">Aguinaldo = sueldo diario × ${a.dias} días × días que le tocan en ${a.anio} ÷ ${L[0]?.diasAnio || 365}. Solo empleados activos; las faltas no se restan. Es un cálculo: no se agrega a la nómina de la semana.</p>`;
 }
+// Avisos antes de cerrar una semana (pedido del 2026-12-05: la semana 49 se cerró el domingo 29 de nov., 6 días antes de su pago, en
+// lugar de la 48 que seguía abierta): si todavía no llega su día de pago o si la semana anterior sigue abierta.
+function cierreAvisos() {
+  const hoy = ymd(), prev = addD(N.payday, -7), faltan = dBetween(hoy, N.payday);
+  const prevAbierta = !semCerrada(prev) && (N.d.cierres || []).some(c => c.payday < prev);
+  return (faltan > 0 ? `<b class="text-error">Ojo: esta semana se paga hasta el ${fc(N.payday)} (faltan ${faltan} día${faltan > 1 ? 's' : ''}).</b> Lo que se capture después del cierre pasa a la siguiente nómina. ` : '')
+    + (prevAbierta ? `<b class="text-error">La semana ${weekNo(prev)} (pago ${fc(prev)}) sigue abierta.</b> ` : '');
+}
 // Renglones de la semana: sueldo base (proporcional si entró o salió a media semana) + incidencias de su periodo (no se acumulan; solo lo diferido pasa a la siguiente).
 function calcSemana(payday) {
   return nomEmps(true).flatMap(e => {
@@ -1675,7 +1692,7 @@ function calcSemana(payday) {
     const items = N.d.incs.filter(i => i.empleadoId === e.id && !i.aplicado && (incPay(i) === payday || (i.diferido && incPay(i) < payday))).sort((a, b) => a.fecha.localeCompare(b.fecha));
     const L = { e, p, base: r2(base), faltas: 0, te: 0, teH: 0, extras: 0, desc: 0, arr: 0, items, menor: false };
     for (const i of items) {
-      i._amt = amountOf(i, e); i._arr = incPay(i) < payday;
+      i._amt = amountOf(i, e); i._arr = incPay0(i) < payday; i._tarde = incPay(i) !== incPay0(i); // _tarde: su semana ya estaba cerrada
       if (i.diferido) continue;
       if (i._arr) L.arr += i._amt;
       if (['falta', 'permiso_sg', 'incapacidad', 'sancion'].includes(i.tipo)) L.faltas += i._amt;
@@ -1890,8 +1907,14 @@ const nomTabs = {
     const cols = ['Empleado', '#Base', '#Faltas', '#T.E.', '#Bonos / extras', '#Descuentos', '#Total'];
     const csvBtn = '<button type="button" data-act="csv" class="btn border-[1.5px] border-[#cbd5e1] text-primary"><span class="material-symbols-outlined">download</span>Descargar semana (CSV)</button>';
     if (cierre) {
-      const ls = cierre.lineas || [];
+      const ls = cierre.lineas || [], tarde = trasCierre(N.payday);
       return head + cards([['Total pagado', money(cierre.total)], [`Depósito contador +${cierre.porcentaje ?? pct}%`, money(cierre.total * (1 + (cierre.porcentaje ?? pct) / 100))], ['Empleados', ls.length], ['Incidencias pagadas', (cierre.incIds || []).length]])
+        // Lo que se capturó para esta semana después de cerrarla no está en el cierre: se paga en la siguiente abierta.
+        + (tarde.length ? `<div class="rounded-xl p-3 mb-2 ${WARN}"><b>${tarde.length} incidencia${tarde.length > 1 ? 's' : ''} capturada${tarde.length > 1 ? 's' : ''} después de cerrar esta semana</b>
+            (${esc(tarde.map(i => `${empById(i.empleadoId)?.nombre || '?'}: ${incLabel(i)} ${fc(i.fecha)}`).join('; '))}).
+            No están en este cierre: entran en la nómina del pago <b>${fc(incPay(tarde[0]))}</b>.
+            ${cierre.cerradaEn && cierre.cerradaEn.slice(0, 10) < N.payday ? `Esta semana se cerró el ${fc(cierre.cerradaEn.slice(0, 10))}, antes de su día de pago.` : ''}
+            Si todavía no se paga, reábrela para que entren aquí.</div>` : '')
         + N.d.areas.map(a => { const x = ls.filter(l => l.planta === a); return x.length ? `<h3 class="text-label-lg text-primary mt-4 mb-2">${esc(a)}</h3>` + tbl(cols, x.map(l => `<tr>${td(`<b>${esc(l.nombre)}</b>${l.detalle ? `<br><span class="text-[11px] text-on-surface-variant">${esc(l.detalle)}</span>` : ''}`)}${[l.base, l.faltas, l.te, l.extras, l.desc].map(v => td(v ? money(v) : '—', 1)).join('')}${td(`<b>${money(l.total)}</b>`, 1)}</tr>`).join('')) : ''; }).join('')
         + `<div class="flex flex-wrap gap-2 mt-4">${csvBtn}<span class="flex-1"></span>${N.confirm === 'reabrir' ? `<span class="text-body-sm self-center">Las incidencias de esta semana vuelven a quedar pendientes.</span><button type="button" data-act="reabrir" class="btn bg-error text-white">Sí, reabrir</button><button type="button" data-act="cancel" class="btn border-[1.5px] border-[#cbd5e1]">Cancelar</button>`
           : '<button type="button" data-act="confirm" data-c="reabrir" class="btn border-[1.5px] border-error text-error">Reabrir semana</button>'}</div>`;
@@ -1899,12 +1922,15 @@ const nomTabs = {
     if (!N.d.emps.length) return head + '<div class="card p-5"><p class="font-semibold">Aún no hay empleados</p><p class="text-body-md text-on-surface-variant">Agrégalos en la pestaña Empleados con su sueldo y planta; después captura incidencias y la nómina se arma sola.</p></div>';
     const L = calcSemana(N.payday), total = r2(L.reduce((s, l) => s + l.total, 0));
     const arrN = L.reduce((s, l) => s + l.items.filter(i => i._arr && !i.diferido).length, 0), difN = L.reduce((s, l) => s + l.items.filter(i => i.diferido).length, 0);
-    const bonos = bonosPendientes(), menores = L.filter(l => l.menor);
+    const bonos = bonosPendientes(), menores = L.filter(l => l.menor), tardeN = L.reduce((s, l) => s + l.items.filter(i => i._tarde && !i.diferido).length, 0);
+    const prev = addD(N.payday, -7), prevAb = !semCerrada(prev) && prev <= ymd() && (N.d.cierres || []).some(c => c.payday < prev) ? prev : '';
     const alert = (cls, b, t, btn = '') => `<div class="rounded-xl p-3 mb-2 flex flex-wrap items-center gap-2 ${cls}"><b>${b}</b><span class="flex-1 min-w-[200px] text-body-md">${t}</span>${btn}</div>`;
     return head + cards([['Total nómina', money(total)], [`Depósito contador +${pct}%`, money(total * (1 + pct / 100))], ['Horas extra', `${L.reduce((s, l) => s + l.teH, 0)} h`], ['Diferidos de semanas pasadas', arrN, arrN]])
       + (bonos.length ? alert(WARN, 'Bonos de puntualidad por aplicar', `Le toca a ${esc(bonos.map(p => `${p.e.nombre} (${MESL[+p.mes.slice(5) - 1]})`).join(', '))}: ${bonos.length > 1 ? 'no tuvieron' : 'no tuvo'} faltas ni retardos y aún no está en nómina.`, '<a href="#/nomina/bonos" class="text-label-md text-primary font-semibold">Aplicar</a>') : '')
       + (menores.length ? alert(BAD, 'Menores de edad', `${esc(menores.map(l => l.e.nombre).join(', '))} tienen tiempo extra o domingo capturado. La LFT prohíbe horas extra y domingos a menores de 18; si se trabajan, se pagan al 200 % adicional.`) : '')
       + (difN ? alert(WARN, `${difN} pago${difN > 1 ? 's' : ''} diferido${difN > 1 ? 's' : ''}`, 'Seguirán apareciendo cada semana hasta que los incluyas.') : '')
+      + (tardeN ? alert(WARN, `${tardeN} de semanas ya cerradas`, 'Se capturaron después de cerrar su semana y no entraron en ese cierre; se pagan en esta nómina (las marca el detalle de cada empleado).') : '')
+      + (prevAb ? alert(WARN, `La semana ${weekNo(prevAb)} sigue abierta`, `Su pago era el ${fc(prevAb)} y no se ha cerrado. Si ya se pagó, ciérrala para marcar sus incidencias como pagadas.`, '<button type="button" data-act="wk" data-d="-1" class="text-label-md text-primary font-semibold">Ir a esa semana</button>') : '')
       + N.d.areas.map(a => {
         const ls = L.filter(l => l.e.planta === a);
         if (!ls.length) return '';
@@ -1914,13 +1940,13 @@ const nomTabs = {
             ${td(money(l.base), 1)}${td(l.faltas ? `<span class="text-error">${money(l.faltas)}</span>` : '—', 1)}${td(l.te ? `${money(l.te)}<br><span class="text-[11px] text-on-surface-variant">${l.teH} h</span>` : '—', 1)}
             ${td(l.extras ? money(l.extras) : '—', 1)}${td(l.desc ? `<span class="text-error">${money(l.desc)}</span>` : '—', 1)}${td(`<b>${money(l.total)}</b>`, 1)}</tr>
             ${op ? `<tr><td colspan="7" class="px-3 pb-3 bg-surface-container-low">${l.items.length ? `<ul class="flex flex-col gap-2 pt-2">${l.items.map(i => `<li class="flex flex-wrap items-center gap-2 text-body-md">
-              <span class="text-on-surface-variant">${fc(i.fecha)}</span><b>${esc(incLabel(i))}</b>${i._arr ? nChip('diferido de otra semana', WARN) : ''}${i.diferido ? nChip('se paga después') : ''}${i.nota ? `<span class="text-on-surface-variant">${esc(i.nota)}</span>` : ''}
+              <span class="text-on-surface-variant">${fc(i.fecha)}</span><b>${esc(incLabel(i))}</b>${i._tarde ? nChip(`capturada después de cerrar la semana del pago ${fc(incPay0(i))}`, WARN) : i._arr ? nChip('diferido de otra semana', WARN) : ''}${i.diferido ? nChip('se paga después') : ''}${i.nota ? `<span class="text-on-surface-variant">${esc(i.nota)}</span>` : ''}
               <span class="ml-auto tabular-nums ${i._amt < 0 ? 'text-error' : ''}">${i._amt ? money(i._amt) : ''}</span>${i._amt > 0 ? `<button type="button" data-act="diferir" data-id="${i.id}" class="text-label-sm text-primary font-semibold">${i.diferido ? 'Incluir esta semana' : 'Pagar después'}</button>` : ''}</li>`).join('')}</ul>`
               : '<p class="pt-2 text-body-md text-on-surface-variant">Sin incidencias. Se paga el sueldo base.</p>'}
               <p class="text-[11px] text-on-surface-variant mt-2">Sueldo ${money(+l.e.sueldo || 0)} ${l.e.pago === 'dia' ? 'por día' : 'semanal'} · día ${money(salDiario(l.e))}${pagoDom(l.e) ? ` · domingo ${money(pagoDom(l.e))}` : ''} · ${l.e.pago === 'dia' ? `${+l.e.diasBase || 1} día(s) a la semana · ` : ''}hora extra ${money(teRate(l.e))}${teManual(l.e) ? ' (tarifa propia)' : ''}</p></td></tr>` : ''}`; }).join(''));
       }).join('')
       + `<div class="flex flex-wrap items-center gap-2 mt-4">${csvBtn}<span class="flex-1"></span>${N.confirm === 'cerrar'
-        ? `<span class="text-body-sm">Se marcarán como pagadas ${L.reduce((s, l) => s + l.items.filter(i => !i.diferido).length, 0)} incidencias. Lo diferido sigue pendiente.</span><button type="button" data-act="cerrar" class="btn btn-primary">Sí, cerrar semana</button><button type="button" data-act="cancel" class="btn border-[1.5px] border-[#cbd5e1]">Cancelar</button>`
+        ? `<span class="text-body-sm">${cierreAvisos()}Se marcarán como pagadas ${L.reduce((s, l) => s + l.items.filter(i => !i.diferido).length, 0)} incidencias. Lo diferido sigue pendiente.</span><button type="button" data-act="cerrar" class="btn btn-primary">Sí, cerrar semana</button><button type="button" data-act="cancel" class="btn border-[1.5px] border-[#cbd5e1]">Cancelar</button>`
         : '<button type="button" data-act="confirm" data-c="cerrar" class="btn btn-primary"><span class="material-symbols-outlined">lock</span>Cerrar semana y marcar pagado</button>'}</div>`;
   },
 
@@ -1978,7 +2004,7 @@ const nomTabs = {
       <div class="flex flex-wrap items-start gap-3 p-3">
         <span class="text-body-sm text-on-surface-variant w-24 shrink-0">${fc(i.fecha)}</span>
         <div class="flex-1 min-w-[180px]"><p class="font-semibold">${esc(e ? e.nombre : '(empleado borrado)')} · ${esc(incLabel(i))}</p>
-          <p class="text-body-sm text-on-surface-variant">${i.nota ? esc(i.nota) + ' · ' : ''}${i.aplicado ? (i.efectivo ? 'Pagado en efectivo' : 'Pagado en la semana del ' + fc(i.aplicadoEn)) : i.diferido ? 'Pendiente · se paga después' : 'Pendiente'}${i.creadoPor ? ' · capturó ' + esc(i.creadoPor) : ''}</p></div>
+          <p class="text-body-sm text-on-surface-variant">${i.nota ? esc(i.nota) + ' · ' : ''}${i.aplicado ? (i.efectivo ? 'Pagado en efectivo' : 'Pagado en la semana del ' + fc(i.aplicadoEn)) : i.diferido ? 'Pendiente · se paga después' : incPay(i) !== incPay0(i) ? `Pendiente · esta semana ya se cerró: entra en la nómina del pago ${fc(incPay(i))}` : 'Pendiente'}${i.creadoPor ? ' · capturó ' + esc(i.creadoPor) : ''}</p></div>
         ${amt ? `<span class="tabular-nums ${amt < 0 ? 'text-error' : ''}">${money(amt)}</span>` : ''}
         ${can ? `<div class="flex gap-3"><button type="button" data-act="editinc" data-id="${i.id}" class="text-label-sm text-primary font-semibold">Editar</button>
           <button type="button" data-act="delinc" data-id="${i.id}" class="text-label-sm text-error font-semibold"><span>Borrar</span></button></div>` : ''}
@@ -2099,7 +2125,8 @@ function capPreview() {
   const c = N.cap, t = NT[c.tipo];
   if (!c.emps.size) return 'Elige al menos un empleado.';
   const n = `${c.emps.size} empleado${c.emps.size > 1 ? 's' : ''}`;
-  const pe = empById([...c.emps][0]), wk = pe && c.fecha ? ` Queda en la semana del pago ${fc(paydayOf(pe.planta, c.fecha))}.` : '';
+  const pe = empById([...c.emps][0]), p0 = pe && c.fecha ? paydayOf(pe.planta, c.fecha) : '', p1 = p0 && abiertaDesde(p0);
+  const wk = !p0 ? '' : p1 !== p0 ? ` La semana del pago ${fc(p0)} ya se cerró: entra en la nómina del pago ${fc(p1)}.` : ` Queda en la semana del pago ${fc(p0)}.`;
   // Incapacidad: qué días se guardan (uno por cada día que le tocaba trabajar) y en qué semanas de pago caen.
   if (c.tipo === 'incapacidad' && c.fecha) {
     const dias = +c.cant || 0;

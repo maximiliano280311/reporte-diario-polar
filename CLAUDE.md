@@ -84,6 +84,12 @@ App web para **Retrabajos Industriales y Limpiezas Especializadas Polar**: los e
   0 = última completa, 1-2 = semanas de atraso; p. ej. Querétaro paga del 26 al 1 y Silao del 19 al 25 el mismo sábado) — `periodo()`.
   **Cada incidencia guarda su periodo** (`data.payday`, lo calcula el servidor con `paydayDe` al capturar o al cambiarle fecha/empleado; las viejas sin él se calculan con `paydayOf`):
   se queda en ese periodo aunque cambien los parámetros y no se acumula a la siguiente (solo lo "pagar después" / diferido pasa).
+  **Capturadas después del cierre** (pedido del 2026-12-05: la semana 49 se cerró el 29 de nov., 6 días antes de su pago, y lo capturado
+  después no salía en la nómina): una incidencia sin pagar cuya semana ya está cerrada entra en la **siguiente nómina abierta**
+  (`incPay` = `abiertaDesde(incPay0)`; `incPay0` = su periodo natural; solo el admin recibe cierres). Si se reabre la semana, regresa a ella.
+  La semana cerrada avisa cuáles quedaron fuera (`trasCierre`), la nueva las marca ("capturada después de cerrar…") y Capturar /
+  Incidencias siguen listando por su periodo natural. Al cerrar, `cierreAvisos()` advierte si aún no llega el día de pago o si la semana
+  anterior sigue abierta; la vista de una semana abierta avisa si la anterior no se cerró.
   Capturar e Incidencias tienen selector de periodo de pago para todos (`perNav`: flechas + lista con cuántas incidencias tiene cada periodo; el encargado recibe solo `inicio`/`desfase` de la config, sin montos).
   **Asistente IA** (pestaña solo admin, `POST /api/nomina/ai`): chat que acepta Excel .xlsx o CSV (se leen en el navegador sin librerías,
   `leerArchivo`) y **solo propone** altas/cambios de empleados e incidencias (`cleanNomCambios`); el admin edita o quita cada propuesta y
