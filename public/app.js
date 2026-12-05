@@ -1556,9 +1556,7 @@ const INCAP_MAX = 90;
 const diasIncap = (e, desde, n) => Array.from({ length: Math.max(0, n) }, (_, k) => addD(desde, k))
   .filter(f => { const d = pdate(f).getDay(); return e.pago === 'dia' ? d === 0 || d === 6 : d !== 0; });
 // Sanción del día al día (pedido del 2026-12-05; diasSancion de app.mjs): los días sin goce son los que le tocaba trabajar entre el primer
-// día (fecha) y el último (hasta). Las de antes sin `hasta` son `n` días de trabajo desde la fecha. Se descuenta completa en la semana que
-// se eligió al capturarla (payday): de la del primer día hasta SANCION_SEMANAS después de la del último.
-const SANCION_SEMANAS = 4;
+// día (fecha) y el último (hasta). Las de antes sin `hasta` son `n` días de trabajo desde la fecha. Se descuenta completa en una semana.
 function diasSanc(e, desde, hasta, n) {
   if (hasta) return diasIncap(e, desde, dBetween(desde, hasta) + 1);
   const out = []; for (let k = 0; out.length < n && k < 60; k++) { const f = addD(desde, k); if (diasIncap(e, f, 1).length) out.push(f); }
@@ -1568,18 +1566,30 @@ function diasSanc(e, desde, hasta, n) {
 const incDias = i => i.tipo === 'sancion' ? diasSanc(empById(i.empleadoId) || {}, i.fecha, i.hasta, +i.cantidad || 0) : [i.fecha];
 // Se capturan del día al día con el calendario.
 const RANGO = ['incapacidad', 'sancion'];
-// Semanas para el descuento de la sanción: de la del primer día a SANCION_SEMANAS después de la del último, sin las ya cerradas
-// (salvo `actual`, la que ya tiene al editarla). areas: plantas de los empleados (cada una tiene su periodo).
-function sancPays(areas, desde, hasta, actual) {
-  const p0 = areas.map(a => paydayOf(a, desde)).sort()[0], p1 = areas.map(a => paydayOf(a, hasta)).sort().pop(), out = [];
-  for (let p = p0; p <= addD(p1, 7 * SANCION_SEMANAS); p = addD(p, 7)) if (p === actual || !semCerrada(p)) out.push(p);
-  return { p0, p1, out: out.length ? out : [abiertaDesde(p0)] };
+// Semana de nómina en que se aplica una incidencia (pedido del 2026-12-05, primero la sanción y luego todas; semanaPago de app.mjs):
+// '' = la de su fecha (cada día de una incapacidad en la suya; si ya se cerró, la siguiente abierta). Se puede elegir otra: de SEM_ANTES
+// semanas antes de la de su primer día a SEM_DESPUES después de la de su último día, sin las ya cerradas (salvo `actual`, la que ya
+// tiene al corregirla). Con empleados de varias plantas solo las que sirven para todas (cada planta tiene su periodo).
+const SEM_ANTES = 2, SEM_DESPUES = 4;
+function semOpts(areas, desde, hasta, actual) {
+  const lo = areas.map(a => paydayOf(a, desde)).sort().pop(), hi = areas.map(a => paydayOf(a, hasta)).sort()[0], out = [];
+  for (let p = addD(lo, -7 * SEM_ANTES); p <= addD(hi, 7 * SEM_DESPUES); p = addD(p, 7)) if (p === actual || !semCerrada(p)) out.push(p);
+  return out;
 }
-const sancOpts = ({ p0, p1, out }) => out.map(p => [p, `Semana ${weekNo(p)} · pago ${fc(p)}${p0 === p1 && p === p0 ? ' (la de la sanción)' : p === p0 ? ' (cuando empieza)' : p === p1 ? ' (cuando termina)' : ''}`]);
-const capAreas = () => { const ex = [...N.cap.emps].map(empById).filter(Boolean); return ex.length ? [...new Set(ex.map(e => e.planta))] : [navArea()]; };
-const capPays = () => sancPays(capAreas(), N.cap.fecha, N.cap.hasta || N.cap.fecha);
-// Semana del descuento elegida en Capturar (la primera disponible si la elegida ya no está en la lista).
-const sancPay = () => { const { out } = capPays(); return out.includes(N.cap.pdesc) ? N.cap.pdesc : out[0]; };
+const semL = p => `Semana ${weekNo(p)} · pago ${fc(p)}`;
+// Select de la semana: autos = semana(s) que le tocan por su fecha (la opción ''); la elegida se marca si sigue en la lista.
+const semSelect = (name, autos, opts, v) => sel(`name="${name}"`, [['', autos.length === 1 ? `${semL(autos[0])} (la de su fecha)` : `La de su fecha${autos.length ? ` (${autos.map(p => 'pago ' + fc(p)).join(', ')})` : ''}`],
+  ...opts.filter(p => !(autos.length === 1 && p === autos[0])).map(p => [p, semL(p)])], v);
+const semLabel = tipo => NT[tipo]?.s < 0 ? 'Semana de nómina en que se descuenta' : NT[tipo]?.s > 0 ? 'Semana de nómina en que se paga' : 'Semana de nómina en que se aplica';
+// Capturar: semanas por su fecha (por empleado elegido y, en la incapacidad, por día), las que se pueden elegir y la elegida ('' = la de su fecha).
+function capSem() {
+  const c = N.cap, ex = [...c.emps].map(empById).filter(Boolean), es = ex.length ? ex : [{ planta: navArea() }];
+  const hasta = RANGO.includes(c.tipo) && c.hasta > c.fecha ? c.hasta : c.fecha;
+  const autos = [...new Set(es.flatMap(e => (c.tipo === 'incapacidad' ? diasIncap(e, c.fecha, dBetween(c.fecha, hasta) + 1) : [c.fecha])
+    .map(f => abiertaDesde(paydayOf(e.planta, f)))))].sort();
+  const opts = semOpts([...new Set(es.map(e => e.planta))], c.fecha, hasta);
+  return { autos, opts, v: opts.includes(c.pdesc) ? c.pdesc : '' };
+}
 // Capturar incapacidad: se elige del día (N.cap.fecha) al día (N.cap.hasta); la cantidad de días sale sola. calMes = mes que se ve
 // en el calendario; pick = ya se tocó el primer día y falta el último.
 function syncIncap() {
@@ -1641,9 +1651,9 @@ const navArea = () => me.plant && N.d.areas.includes(me.plant) ? me.plant : N.d.
 // Periodo de la incidencia: el que guardó el servidor al capturarla (las viejas sin él se calculan por su fecha).
 const incPay0 = i => i.payday || paydayOf(empById(i.empleadoId)?.planta || navArea(), i.fecha);
 // Si esa semana ya se cerró y la incidencia no se pagó (se capturó después del cierre), pasa a la siguiente nómina abierta para que
-// no se pierda (pedido del 2026-12-05: la semana 49 se cerró antes de tiempo y lo capturado después no salía). Solo el admin recibe
-// los cierres; si se reabre la semana, la incidencia regresa a ella.
-const semCerrada = p => (N.d.cierres || []).some(c => c.payday === p);
+// no se pierda (pedido del 2026-12-05: la semana 49 se cerró antes de tiempo y lo capturado después no salía). Todos reciben las fechas
+// de las semanas cerradas (cerradas; los cierres con montos solo el admin); si se reabre la semana, la incidencia regresa a ella.
+const semCerrada = p => (N.d.cerradas || (N.d.cierres || []).map(c => c.payday)).includes(p);
 const abiertaDesde = p => { while (semCerrada(p)) p = addD(p, 7); return p; };
 const incPay = i => i.aplicado ? incPay0(i) : abiertaDesde(incPay0(i));
 // Capturadas después de cerrar la semana del pago p (no van en ese cierre).
@@ -1993,7 +2003,7 @@ const nomTabs = {
     const picker = nomEmps().map(e => (e.planta !== last ? `<p class="col-span-full text-[11px] uppercase tracking-wide text-on-surface-variant font-semibold mt-2">${esc(last = e.planta)}</p>` : '')
       + `<label class="flex items-center gap-2 text-body-md py-1 ${noAplica(e) ? 'opacity-50' : ''}"><input type="checkbox" name="cemp" value="${e.id}" ${c.emps.has(e.id) ? 'checked' : ''} ${noAplica(e) ? 'disabled' : ''} class="w-5 h-5 shrink-0 accent-[#2563eb]">${esc(e.nombre)}${esMenor(e) ? ' ' + nChip('menor') : ''}${e.contrato && e.contrato !== 'planta' ? ' ' + nChip(e.contrato) : ''}${e.pago === 'dia' ? ' ' + nChip(noAplica(e) ? 'por día: no aplica' : 'por día') : ''}</label>`).join('');
     const nSem = N.d.incs.filter(enSemana).length;
-    return perNav() + `<p class="text-body-md text-on-surface-variant mb-3">Cada incidencia se queda en la semana de su fecha (no se acumula). ${nSem ? `Esta semana: <a href="#/nomina/incidencias" class="text-primary font-semibold">${nSem} capturada${nSem > 1 ? 's' : ''}</a>.` : ''}</p>
+    return perNav() + `<p class="text-body-md text-on-surface-variant mb-3">Cada incidencia queda en la nómina de la semana de su fecha, o en la semana de nómina que elijas abajo (no se acumula). ${nSem ? `Esta semana: <a href="#/nomina/incidencias" class="text-primary font-semibold">${nSem} capturada${nSem > 1 ? 's' : ''}</a>.` : ''}</p>
     <form id="capForm" class="card p-4 flex flex-col gap-4">
       <div><p class="text-label-md text-on-surface-variant mb-2">Tipo</p><div class="flex flex-wrap gap-2">${CAP_TIPOS.map(k => `<button type="button" data-act="ctipo" data-t="${k}" aria-pressed="${c.tipo === k}" class="px-3 py-2 rounded-full text-label-md border-[1.5px] ${c.tipo === k ? 'bg-primary text-white border-primary' : 'border-[#cbd5e1]'}">${NT[k].l}</button>`).join('')}</div></div>
       <div><p class="text-label-md text-on-surface-variant mb-1">Empleado(s) <span class="font-normal">— marca varios si aplica a más de uno</span></p>
@@ -2005,14 +2015,13 @@ const nomTabs = {
             + `<div class="col-span-2">${incCal()}</div>`
             + (c.tipo === 'incapacidad' ? `<div class="col-span-2"><p class="text-label-md text-on-surface-variant mb-2">¿Trae comprobante? <span class="text-error">*</span></p>
               <div class="flex flex-wrap gap-2" role="group" aria-label="¿Trae comprobante?">${[['Sí', 'Sí trae · se paga al 50 %'], ['No', 'No trae · no se paga']].map(([v, l]) =>
-                `<button type="button" data-act="ccomp" data-v="${v}" aria-pressed="${c.comp === v}" class="px-3 py-2 rounded-full text-label-md border-[1.5px] ${c.comp === v ? 'bg-primary text-white border-primary' : 'border-[#cbd5e1]'}">${l}</button>`).join('')}</div></div>`
-              // Sanción: en qué nómina se descuenta (la semana del primer día o una de las siguientes).
-              : labeled({ label: 'Semana en que se descuenta', required: true, wide: true }, sel('name="pdesc" required', sancOpts(capPays()), sancPay())))
+                `<button type="button" data-act="ccomp" data-v="${v}" aria-pressed="${c.comp === v}" class="px-3 py-2 rounded-full text-label-md border-[1.5px] ${c.comp === v ? 'bg-primary text-white border-primary' : 'border-[#cbd5e1]'}">${l}</button>`).join('')}</div></div>` : '')
           : labeled({ label: `Fecha${c.tipo === 'vacacion' ? ' (primer día)' : ''}`, required: true }, `<input class="input" type="date" name="fecha" value="${esc(c.fecha)}" required>`)
             + labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})`, required: true }, `<input class="input" type="number" name="cant" min="0" step="${t.u === '$' ? 1 : 0.5}" value="${esc(c.cant)}" required inputmode="decimal">`)}
+        ${(s => labeled({ label: semLabel(c.tipo), wide: true }, semSelect('pdesc', s.autos, s.opts, s.v)))(capSem())}
         ${(req => labeled({ label: c.tipo === 'bono' ? '¿Por qué se le da el bono?' : c.tipo === 'sancion' ? 'Motivo de la sanción' : 'Nota', required: req, wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(c.nota)}" ${req ? 'required' : ''} placeholder="${c.tipo === 'te' ? 'Ej. Procesando material de Summit Silao' : c.tipo === 'falta' ? 'Ej. Se reportó enfermo, no trajo receta' : c.tipo === 'incapacidad' ? 'Ej. Folio de la incapacidad del IMSS' : c.tipo === 'sancion' ? 'Ej. No usó su equipo de protección después de dos llamadas de atención' : 'Detalle opcional'}">`))(['bono', 'sancion'].includes(c.tipo))}
       </div>
-      ${c.tipo === 'sancion' ? `<p class="text-body-sm text-on-surface-variant">Sanción = suspensión <b>sin goce de sueldo</b> por una falta de disciplina. Elige del primer al último día: se descuentan los días que le tocaba trabajar (como falta), todos juntos en la nómina de la semana que elijas, y quita el bono de puntualidad del mes. La LFT permite de 1 a ${SANCION_MAX} días (art. 423) y prohíbe las multas en dinero (art. 107).</p>` : ''}
+      ${c.tipo === 'sancion' ? `<p class="text-body-sm text-on-surface-variant">Sanción = suspensión <b>sin goce de sueldo</b> por una falta de disciplina. Elige del primer al último día: se descuentan los días que le tocaba trabajar (como falta), todos juntos en una sola nómina (la de su primer día o la semana que elijas), y quita el bono de puntualidad del mes. La LFT permite de 1 a ${SANCION_MAX} días (art. 423) y prohíbe las multas en dinero (art. 107).</p>` : ''}
       ${nomAdmin() && t.s > 0 ? `<label class="flex items-center gap-2 text-body-md"><input type="checkbox" name="efectivo" ${c.efectivo ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya se le pagó en efectivo (queda registrado, no suma a la nómina)</label>` : ''}
       ${!nomAdmin() && t.u === '$' ? '<p class="text-body-sm text-on-surface-variant">El monto queda guardado para el administrador; después ya no se muestra.</p>' : ''}
       ${c.tipo === 'dia_extra' ? `<p class="text-body-sm text-on-surface-variant">Empleados de planta: si la fecha es domingo se les paga ${nomAdmin() && P().dom ? `<b>${money(P().dom)}</b> por domingo` : 'el pago fijo del domingo'}. Si además llevan bono, captúralo aparte en <b>Bono</b>.</p>` : ''}
@@ -2165,8 +2174,9 @@ function capPreview() {
   const c = N.cap, t = NT[c.tipo];
   if (!c.emps.size) return 'Elige al menos un empleado.';
   const n = `${c.emps.size} empleado${c.emps.size > 1 ? 's' : ''}`;
-  const pe = empById([...c.emps][0]), p0 = pe && c.fecha ? paydayOf(pe.planta, c.fecha) : '', p1 = p0 && abiertaDesde(p0);
-  const wk = !p0 ? '' : p1 !== p0 ? ` La semana del pago ${fc(p0)} ya se cerró: entra en la nómina del pago ${fc(p1)}.` : ` Queda en la semana del pago ${fc(p0)}.`;
+  const pe = empById([...c.emps][0]), p0 = pe && c.fecha ? paydayOf(pe.planta, c.fecha) : '', p1 = p0 && abiertaDesde(p0), s = capSem();
+  const wk = c.efectivo || !p0 ? '' : s.v ? ` Queda en la nómina del pago ${fc(s.v)} (semana ${weekNo(s.v)}), la que elegiste.`
+    : p1 !== p0 ? ` La semana del pago ${fc(p0)} ya se cerró: entra en la nómina del pago ${fc(p1)}.` : ` Queda en la semana del pago ${fc(p0)}.`;
   // Incapacidad: qué días se guardan (uno por cada día que le tocaba trabajar) y en qué semanas de pago caen.
   if (c.tipo === 'incapacidad' && c.fecha) {
     const dias = +c.cant || 0;
@@ -2174,13 +2184,14 @@ function capPreview() {
     const ex = [...c.emps].map(empById).filter(Boolean), grupos = [...new Map(ex.map(e => [e.pago === 'dia' ? 'dia' : 'semana', e])).values()];
     const lista = grupos.map(e => { const fs = diasIncap(e, c.fecha, dias);
       return `${grupos.length > 1 ? (e.pago === 'dia' ? 'Por día: ' : 'Semanales: ') : ''}${fs.length ? fs.map(fc).join(', ') : 'ningún día (no le tocaba trabajar)'}`; }).join(' · ');
-    const pays = [...new Set(ex.flatMap(e => diasIncap(e, c.fecha, dias).map(f => paydayOf(e.planta, f))))].sort();
+    const pays = s.v ? [s.v] : s.autos;
     const tot = ex.reduce((s, e) => s + diasIncap(e, c.fecha, dias).reduce((t2, f) => t2 + amountOf({ tipo: 'incapacidad', cantidad: 1, fecha: f, comprobante: c.comp }, e), 0), 0);
     return `${n} · ${dias} día${dias > 1 ? 's' : ''}${dias > 1 ? `, del ${fc(c.fecha)} al ${fc(c.hasta)}` : ` (${fc(c.fecha)})`}. Se guarda un día por cada uno que le tocaba trabajar `
       + `(${grupos.some(e => e.pago === 'dia') ? 'a los de pago por día solo sábado y domingo' : 'el domingo es descanso y no se descuenta'}): ${lista}.`
       + (!c.comp ? ' Falta indicar si trae comprobante.'
         : ` ${c.comp === 'Sí' ? 'Con comprobante esos días se pagan al 50 %' : 'Sin comprobante esos días no se pagan'}: ${nomAdmin() ? `descuenta ${money(Math.abs(tot))}` : 'descuenta en la nómina'} y quita el bono de puntualidad del mes.`)
-      + (pays.length ? ` Queda en ${pays.length > 1 ? 'las semanas' : 'la semana'} del pago ${pays.map(fc).join(', ')}.` : '');
+      + (s.v ? ` Todos esos días quedan en la nómina del pago ${fc(s.v)} (semana ${weekNo(s.v)}), la que elegiste.`
+        : pays.length ? ` Queda en ${pays.length > 1 ? 'las semanas' : 'la semana'} del pago ${pays.map(fc).join(', ')}.` : '');
   }
   // Sanción: días de trabajo del rango por empleado, cuánto descuenta y en qué nómina.
   if (c.tipo === 'sancion' && c.fecha) {
@@ -2189,7 +2200,7 @@ function capPreview() {
     if (malo) return malo;
     const lista = grupos.map(e => { const fs = diasSanc(e, c.fecha, c.hasta);
       return `${grupos.length > 1 ? (e.pago === 'dia' ? 'Por día: ' : 'Semanales: ') : ''}${fs.length} día${fs.length > 1 ? 's' : ''} (${fs.map(fc).join(', ')})`; }).join(' · ');
-    const pd = sancPay(), tot = ex.reduce((s, e) => s + amountOf({ tipo: 'sancion', fecha: c.fecha, hasta: c.hasta }, e), 0);
+    const pd = s.v || s.autos[0], tot =ex.reduce((s, e) => s + amountOf({ tipo: 'sancion', fecha: c.fecha, hasta: c.hasta }, e), 0);
     return `${n} · del ${fc(c.fecha)} al ${fc(c.hasta)}, sin goce de sueldo los días que le tocaba trabajar: ${lista}. `
       + `${nomAdmin() ? `Descuenta ${money(Math.abs(tot))}` : 'Se descuenta'} en la nómina del pago ${fc(pd)} (semana ${weekNo(pd)}) y quita el bono de puntualidad del mes.`;
   }
@@ -2202,18 +2213,22 @@ function capPreview() {
 function nomEditForm() {
   const { kind, x } = N.edit, admin = nomAdmin(), back = '<button type="button" data-act="cancel" class="btn border-[1.5px] border-[#cbd5e1]">Cancelar</button>';
   if (kind === 'inc') {
-    const t = NT[x.tipo] || {};
+    const t = NT[x.tipo] || {}, area = empById(x.empleadoId)?.planta || navArea();
+    // Sanción: último día (las de antes sin `hasta`: el último de sus días de trabajo).
+    const h = x.tipo !== 'sancion' ? x.fecha : x.hasta || diasSanc(empById(x.empleadoId) || {}, x.fecha, '', +x.cantidad || 1).at(-1) || x.fecha;
+    // Semana de nómina: '' = la de su fecha (la que tiene si no se eligió); la elegida, aunque ya esté cerrada.
+    const semV = x.semElegida ? x.payday : '', semAuto = x.semElegida ? abiertaDesde(paydayOf(area, x.fecha)) : incPay(x);
     return `<form id="incForm" class="card p-4 grid grid-cols-2 gap-3"><h2 class="col-span-2 font-semibold">Editar incidencia</h2>
       ${labeled({ label: 'Empleado', wide: true }, sel('name="empleadoId"', nomEmps(true).map(e => [e.id, e.nombre]), x.empleadoId))}
       ${admin ? labeled({ label: 'Tipo' }, sel('name="tipo"', Object.entries(NT).map(([k, v]) => [k, v.l]), x.tipo)) : labeled({ label: 'Tipo' }, `<input class="input" value="${esc(t.l)}" disabled>`)}
-      ${x.tipo === 'sancion' // del día al día (las de antes sin `hasta`: el último de sus días) y la semana en que se descuenta
-        ? (h => labeled({ label: 'Del (primer día)' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)
+      ${x.tipo === 'sancion' // del día al día
+        ? labeled({ label: 'Del (primer día)' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)
           + labeled({ label: 'Al (último día)' }, `<input class="input" type="date" name="hasta" value="${esc(h)}" required>`)
-          + labeled({ label: 'Semana en que se descuenta', wide: true }, sel('name="payday"', sancOpts(sancPays([empById(x.empleadoId)?.planta || navArea()], x.fecha, h, incPay0(x))), incPay0(x)))
-          + `<p class="col-span-2 text-body-sm text-on-surface-variant">Días sin goce: los que le tocaba trabajar en ese rango (ahora ${+x.cantidad}). Si cambias los días, revisa la semana del descuento.</p>`)(x.hasta || diasSanc(empById(x.empleadoId) || {}, x.fecha, '', +x.cantidad || 1).at(-1) || x.fecha)
+          + `<p class="col-span-2 text-body-sm text-on-surface-variant">Días sin goce: los que le tocaba trabajar en ese rango (ahora ${+x.cantidad}).</p>`
         : labeled({ label: 'Fecha' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)}
       ${x.cantidad != null && x.tipo !== 'sancion' ? labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})` }, `<input class="input" type="number" name="cantidad" step="0.5" min="0" value="${esc(x.cantidad)}" required>`) : ''}
       ${x.tipo === 'incapacidad' ? labeled({ label: '¿Trae comprobante?' }, sel('name="comprobante"', [...(x.comprobante ? [] : [['', 'Sin dato (no se paga)']]), ['Sí', 'Sí · se paga al 50 %'], ['No', 'No · no se paga']], x.comprobante || '')) : ''}
+      ${x.efectivo ? '' : labeled({ label: semLabel(x.tipo), wide: true }, semSelect('payday', [semAuto], semOpts([area], x.fecha, h, semV), semV))}
       ${labeled({ label: x.tipo === 'sancion' ? 'Motivo de la sanción' : 'Nota', wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(x.nota || '')}">`)}
       ${admin ? `<label class="col-span-2 flex items-center gap-2 text-body-md"><input type="checkbox" name="aplicado" ${x.aplicado ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya pagada / aplicada</label>` : ''}
       <div class="col-span-2 flex justify-end gap-2">${back}<button class="btn btn-primary">Guardar</button></div></form>`;
@@ -2412,6 +2427,8 @@ function nomChange(e) {
   // Incapacidad: al cambiar del / al con el calendario del navegador se vuelve a dibujar el mes con el nuevo rango.
   if (t.closest('#capForm') && ['fecha', 'hasta'].includes(t.name) && RANGO.includes(N.cap.tipo) && t.value) {
     N.cap[t.name] = t.value; N.cap.pick = false; N.cap.calMes = t.value.slice(0, 7); syncIncap(); return nomDraw(); }
+  // Otra fecha: se vuelven a sacar las semanas de nómina que se pueden elegir.
+  if (t.closest('#capForm') && t.name === 'fecha' && t.value) { N.cap.fecha = t.value; return nomDraw(); }
   if (t.closest('#filtros')) { N.fil[t.name] = t.value; nomDraw(); }
   if (t.closest('#bonoForm')) N.bf[t.name] = t.value;
 }
@@ -2443,8 +2460,9 @@ function nomSubmit(e) {
     const sanc = c.tipo === 'sancion';
     if (sanc) { syncIncap(); const malo = sancMal([...c.emps].map(empById).filter(Boolean)); if (malo) return showErr(new Error(malo)); }
     f.querySelector('.btn-primary').disabled = true;
+    const semana = !c.efectivo && capSem().v; // semana de nómina elegida (sin elegir: la de su fecha)
     return nomSave('/api/nomina/inc', { emps: [...c.emps], tipo: c.tipo, fecha: c.fecha, cantidad: +c.cant, nota: c.nota.trim(), efectivo: c.efectivo,
-      ...(c.tipo === 'incapacidad' && { comprobante: c.comp }), ...(sanc && { hasta: c.hasta, payday: sancPay() }) },
+      ...(c.tipo === 'incapacidad' && { comprobante: c.comp }), ...(sanc && { hasta: c.hasta }), ...(semana && { payday: semana }) },
       () => { N.cap = { ...N.cap, emps: new Set(), nota: '', efectivo: false, comp: '', pdesc: '' }; });
   }
   if (fid === 'bonoForm') return nomSave('/api/nomina/inc', { emps: [+v.emp], tipo: 'bono', fecha: v.fecha, cantidad: +v.monto, nota: v.motivo.trim() },

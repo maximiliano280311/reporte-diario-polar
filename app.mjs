@@ -225,9 +225,13 @@ export function diasIncap(e, desde, n) {
 // Sanción del día al día (pedido del 2026-12-05): se elige el primer y el último día; los días sin goce son los que le tocaba trabajar en
 // ese rango (mismo criterio que la incapacidad). Se guarda UNA incidencia: fecha = primer día, data.hasta = último día y cantidad = esos
 // días (máximo SANCION_MAX). Sin `hasta` (asistente IA o capturas de antes) son `n` días de trabajo a partir de la fecha.
-// La semana en que se descuenta (data.payday) la elige quien captura: de la semana del primer día hasta SANCION_SEMANAS después de la del
-// último, y que no esté cerrada. Mismo cálculo que diasSanc() de public/app.js.
-export const SANCION_SEMANAS = 4, SANCION_RANGO = 31;
+// Mismo cálculo que diasSanc() de public/app.js.
+export const SANCION_RANGO = 31;
+// Semana de nómina en que se aplica una incidencia (pedido del 2026-12-05, primero en la sanción y luego en todas): por omisión la de su
+// fecha (paydayDe; cada día de una incapacidad en la suya). Quien captura o corrige puede elegir otra (b.payday → data.payday y
+// data.semElegida): de SEM_ANTES semanas antes de la de su primer día a SEM_DESPUES después de la de su último día, que no esté cerrada.
+// Mismo rango en semOpts() de public/app.js.
+export const SEM_ANTES = 2, SEM_DESPUES = 4;
 export function diasSancion(e, desde, hasta, n) {
   if (hasta) return diasIncap(e, desde, Math.round((Date.parse(hasta) - Date.parse(desde)) / DAY) + 1);
   const out = [], d = new Date(desde + 'T00:00:00Z');
@@ -1028,16 +1032,13 @@ export function createApp({ db, files, env = {} }) {
     Object.assign(data, { cantidad: fechas.length, hasta: x.hasta || fechas.at(-1) });
     return fechas;
   }
-  // Semana en que se descuenta la sanción (b.payday, la elige quien captura): un sábado de pago desde la semana del primer día hasta
-  // SANCION_SEMANAS después de la del último, que no esté cerrada. Sin elegir: la semana del primer día, como las demás incidencias.
-  async function paydaySancion(b, cfg, e, x) {
-    const p0 = paydayDe(cfg, e.planta, x.fecha);
-    if (!b.payday) return p0;
-    const pMax = addDias(paydayDe(cfg, e.planta, x.data.hasta), 7 * SANCION_SEMANAS);
-    if (!isDate(b.payday) || new Date(b.payday + 'T00:00:00Z').getUTCDay() !== 6 || b.payday < p0 || b.payday > pMax)
-      throw httpError(400, `La semana del descuento va del pago del ${fDMA(p0)} al del ${fDMA(pMax)} (sábados)`);
-    if (await db.get('SELECT 1 AS x FROM nom_cierres WHERE payday = ?', b.payday)) throw httpError(400, `La nómina del pago del ${fDMA(b.payday)} ya se cerró: elige otra semana para el descuento`);
-    return b.payday;
+  // Semana elegida (p, un sábado de pago) para una incidencia de ese empleado que va del día `desde` al `hasta`: ver SEM_ANTES.
+  async function semanaPago(p, cfg, e, desde, hasta) {
+    const pMin = addDias(paydayDe(cfg, e.planta, desde), -7 * SEM_ANTES), pMax = addDias(paydayDe(cfg, e.planta, hasta), 7 * SEM_DESPUES);
+    if (!isDate(p) || new Date(p + 'T00:00:00Z').getUTCDay() !== 6 || p < pMin || p > pMax)
+      throw httpError(400, `Para ${e.nombre} la semana de nómina va del pago del ${fDMA(pMin)} al del ${fDMA(pMax)} (sábados)`);
+    if (await db.get('SELECT 1 AS x FROM nom_cierres WHERE payday = ?', p)) throw httpError(400, `La nómina del pago del ${fDMA(p)} ya se cerró: elige otra semana`);
+    return p;
   }
   // Lo que ya está capturado y choca con esta incidencia (mismo empleado y fecha; ver chocaInc). sinId: la que se está corrigiendo.
   // Si hay y no viene `duplicar`, se responde 409 con la lista para que la app pregunte "¿Guardar de todos modos?".
@@ -1071,7 +1072,9 @@ export function createApp({ db, files, env = {} }) {
       const incs = (await db.all(`SELECT i.*, u.name AS creador FROM nom_incs i JOIN nom_emps a ON a.id = i.emp_id LEFT JOIN users u ON u.id = i.user_id
         WHERE a.area IN (${inA}) AND (i.aplicado = 0 OR i.fecha >= ?) ORDER BY i.fecha DESC, i.id DESC`, ...areas, ymd(new Date(Date.now() - 400 * DAY)))).filter(r => ver.has(r.emp_id)).map(r => incOut(r, user));
       const cierres = admin ? (await db.all('SELECT data FROM nom_cierres ORDER BY payday DESC LIMIT 120')).map(r => JSON.parse(r.data)) : [];
-      return json(200, { emps, incs, cierres, config: admin ? await nomConfig() : (({ inicio, desfase }) => ({ inicio, desfase }))(await nomConfig()), areas, admin });
+      // Semanas ya cerradas (solo fechas, sin montos): el encargado también las necesita para elegir la semana de nómina.
+      const cerradas = (await db.all('SELECT payday FROM nom_cierres ORDER BY payday DESC LIMIT 120')).map(r => r.payday);
+      return json(200, { emps, incs, cierres, cerradas, config: admin ? await nomConfig() : (({ inicio, desfase }) => ({ inicio, desfase }))(await nomConfig()), areas, admin });
     }),
 
     // Alta o cambio de empleado. El encargado no pone sueldos (se conservan los que puso el admin) y solo en su planta.
@@ -1121,17 +1124,22 @@ export function createApp({ db, files, env = {} }) {
       const sinDias = plan.filter(p => !p.fechas.length).map(p => p.e.nombre);
       if (sinDias.length) throw httpError(400, `En esos días no le tocaba trabajar a: ${sinDias.join(', ')} (el domingo es descanso; a los de pago por día solo se les cuentan sábado y domingo)`);
       const cfg = await nomConfig();
-      if (sanc) for (const p of plan) { sanDias(x, p.e, p.data); p.data.payday = await paydaySancion(b, cfg, p.e, { ...x, data: p.data }); }
+      if (sanc) for (const p of plan) sanDias(x, p.e, p.data);
+      // Semana elegida: la misma para todos los empleados y todos los días (se revisa antes de guardar nada). Lo pagado en efectivo no va en nómina.
+      const elegida = b.payday && !x.data.efectivo ? String(b.payday) : '';
+      if (elegida) for (const p of plan) await semanaPago(elegida, cfg, p.e, x.fecha, sanc ? p.data.hasta : p.fechas.at(-1));
+      const sem = elegida ? { payday: elegida, semElegida: true } : {};
       await revisaDuplicados(b, x.tipo, plan);
       let n = 0;
       if (sanc) for (const { e, data } of plan) {
-        await db.run('INSERT INTO nom_incs(emp_id, tipo, fecha, aplicado, data, user_id) VALUES (?, ?, ?, 0, ?, ?)', e.id, x.tipo, x.fecha, JSON.stringify(data), user.id);
+        await db.run('INSERT INTO nom_incs(emp_id, tipo, fecha, aplicado, data, user_id) VALUES (?, ?, ?, 0, ?, ?)', e.id, x.tipo, x.fecha,
+          JSON.stringify({ ...data, payday: paydayDe(cfg, e.planta, x.fecha), ...sem }), user.id);
         n++;
       }
       else for (const { e, fechas } of plan) for (const f of fechas) {
         const data = incap ? { ...x.data, cantidad: 1, incap: { desde: x.fecha, dias: x.data.cantidad } } : x.data;
         await db.run('INSERT INTO nom_incs(emp_id, tipo, fecha, aplicado, data, user_id) VALUES (?, ?, ?, ?, ?, ?)',
-          e.id, x.tipo, f, data.efectivo ? 1 : 0, JSON.stringify({ ...data, payday: paydayDe(cfg, e.planta, f) }), user.id);
+          e.id, x.tipo, f, data.efectivo ? 1 : 0, JSON.stringify({ ...data, payday: paydayDe(cfg, e.planta, f), ...sem }), user.id);
         n++;
       }
       return json(200, { ok: true, n: ids.length, registros: n });
@@ -1152,9 +1160,15 @@ export function createApp({ db, files, env = {} }) {
       if (nuevas.length) await revisaDuplicados(b, x.tipo, [{ e: emp, fechas: nuevas }], r.id);
       const aplicado = admin ? !!b.aplicado : !!r.aplicado, cfg = await nomConfig();
       if (admin) x.data.aplicadoEn = aplicado ? x.data.aplicadoEn || 'manual' : null;
-      // Sanción con semana de descuento elegida: se valida si cambió (o cambió la fecha); si no la trae, como las demás.
-      if (x.tipo === 'sancion' && b.payday) x.data.payday = b.payday === old.payday && !cambia ? old.payday : await paydaySancion(b, cfg, emp, x);
-      else if (!x.data.payday || cambia) x.data.payday = paydayDe(cfg, emp.planta, x.fecha); // otra fecha: otro periodo
+      // Semana de nómina: b.payday = una elegida (se revisa si cambió ella, la fecha o el empleado); '' = la de su fecha; sin el campo
+      // (asistente IA, API): se conserva, salvo que cambie la fecha o el empleado (otro periodo) y no se haya elegido.
+      if (b.payday) {
+        if (b.payday !== old.payday || cambia) x.data.payday = await semanaPago(String(b.payday), cfg, emp, x.fecha, x.tipo === 'sancion' ? x.data.hasta : x.fecha);
+        x.data.semElegida = true;
+      } else {
+        const auto = b.payday === '' ? x.data.semElegida || cambia || !x.data.payday : !x.data.payday || (cambia && !x.data.semElegida);
+        if (auto) { x.data.payday = paydayDe(cfg, emp.planta, x.fecha); delete x.data.semElegida; }
+      }
       await db.run('UPDATE nom_incs SET emp_id = ?, tipo = ?, fecha = ?, aplicado = ?, data = ? WHERE id = ?', emp.id, x.tipo, x.fecha, aplicado ? 1 : 0, JSON.stringify(x.data), r.id);
       return json(200, { ok: true });
     }),
