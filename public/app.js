@@ -1555,6 +1555,31 @@ const facTE = e => e.pago === 'dia' ? 1 : P().fac;
 const INCAP_MAX = 90;
 const diasIncap = (e, desde, n) => Array.from({ length: Math.max(0, n) }, (_, k) => addD(desde, k))
   .filter(f => { const d = pdate(f).getDay(); return e.pago === 'dia' ? d === 0 || d === 6 : d !== 0; });
+// Sanción del día al día (pedido del 2026-12-05; diasSancion de app.mjs): los días sin goce son los que le tocaba trabajar entre el primer
+// día (fecha) y el último (hasta). Las de antes sin `hasta` son `n` días de trabajo desde la fecha. Se descuenta completa en la semana que
+// se eligió al capturarla (payday): de la del primer día hasta SANCION_SEMANAS después de la del último.
+const SANCION_SEMANAS = 4;
+function diasSanc(e, desde, hasta, n) {
+  if (hasta) return diasIncap(e, desde, dBetween(desde, hasta) + 1);
+  const out = []; for (let k = 0; out.length < n && k < 60; k++) { const f = addD(desde, k); if (diasIncap(e, f, 1).length) out.push(f); }
+  return out;
+}
+// Días que cubre una incidencia (la sanción, todos los de su rango; las demás, su fecha).
+const incDias = i => i.tipo === 'sancion' ? diasSanc(empById(i.empleadoId) || {}, i.fecha, i.hasta, +i.cantidad || 0) : [i.fecha];
+// Se capturan del día al día con el calendario.
+const RANGO = ['incapacidad', 'sancion'];
+// Semanas para el descuento de la sanción: de la del primer día a SANCION_SEMANAS después de la del último, sin las ya cerradas
+// (salvo `actual`, la que ya tiene al editarla). areas: plantas de los empleados (cada una tiene su periodo).
+function sancPays(areas, desde, hasta, actual) {
+  const p0 = areas.map(a => paydayOf(a, desde)).sort()[0], p1 = areas.map(a => paydayOf(a, hasta)).sort().pop(), out = [];
+  for (let p = p0; p <= addD(p1, 7 * SANCION_SEMANAS); p = addD(p, 7)) if (p === actual || !semCerrada(p)) out.push(p);
+  return { p0, p1, out: out.length ? out : [abiertaDesde(p0)] };
+}
+const sancOpts = ({ p0, p1, out }) => out.map(p => [p, `Semana ${weekNo(p)} · pago ${fc(p)}${p0 === p1 && p === p0 ? ' (la de la sanción)' : p === p0 ? ' (cuando empieza)' : p === p1 ? ' (cuando termina)' : ''}`]);
+const capAreas = () => { const ex = [...N.cap.emps].map(empById).filter(Boolean); return ex.length ? [...new Set(ex.map(e => e.planta))] : [navArea()]; };
+const capPays = () => sancPays(capAreas(), N.cap.fecha, N.cap.hasta || N.cap.fecha);
+// Semana del descuento elegida en Capturar (la primera disponible si la elegida ya no está en la lista).
+const sancPay = () => { const { out } = capPays(); return out.includes(N.cap.pdesc) ? N.cap.pdesc : out[0]; };
 // Capturar incapacidad: se elige del día (N.cap.fecha) al día (N.cap.hasta); la cantidad de días sale sola. calMes = mes que se ve
 // en el calendario; pick = ya se tocó el primer día y falta el último.
 function syncIncap() {
@@ -1594,6 +1619,8 @@ const amountOf = (i, e) => {
   const t = NT[i.tipo];
   if (!t?.s) return 0;
   // Incapacidad con comprobante: el día se paga al 50 % (se descuenta la mitad); sin comprobante (o las de antes sin dato) no se paga.
+  // Sanción: el sueldo de cada día de trabajo de su rango (un domingo de los de pago por día vale su pago del domingo).
+  if (i.tipo === 'sancion') return r2(t.s * diasSanc(e, i.fecha, i.hasta, +i.cantidad || 0).reduce((s, f) => s + salDiario(e, f), 0));
   const pct = i.tipo === 'incapacidad' && i.comprobante === 'Sí' ? 0.5 : 1;
   const dia = (i.tipo === 'dia_extra' && domFijo(e, i.fecha)) || salDiario(e, i.fecha);
   return r2(t.s * pct * (+i.cantidad || 0) * (t.b === 'dia' ? dia : t.b === 'hora' ? teRate(e, i.fecha) : 1));
@@ -1713,7 +1740,7 @@ function bonoStatus(e, mes) {
   if (e.pago === 'dia' || !(+e.bono > 0 || e.conBono)) return { st: 'na' };
   if (e.ingreso && e.ingreso > ini) return { st: 'no', why: 'Entró el ' + fcy(e.ingreso) };
   if (e.baja && e.baja < fin) return { st: 'no', why: 'Baja el ' + fcy(e.baja) };
-  const malas = mine.filter(i => NT[i.tipo]?.quita && i.fecha >= ini && i.fecha <= fin).sort((a, b) => a.fecha.localeCompare(b.fecha));
+  const malas = mine.filter(i => NT[i.tipo]?.quita && incDias(i).some(f => f >= ini && f <= fin)).sort((a, b) => a.fecha.localeCompare(b.fecha)); // sanción: cualquier día de su rango
   return malas.length ? { st: 'no', why: 'Tuvo ' + malas.map(i => `${NT[i.tipo].l.toLowerCase()} el ${fc(i.fecha)}`).join(', ') }
     : { st: 'si', terminado: fin < ymd() }; // terminado: el mes ya acabó (antes solo "va bien")
 }
@@ -1757,6 +1784,7 @@ function vacInfo(e) {
 const incLabel = i => { const t = NT[i.tipo] || { l: i.tipo, u: '' };
   return `${t.l}${i.mes ? ' ' + mesL(i.mes) : ''}${i.cantidad == null ? '' : ' · ' + (t.u === '$' ? money(+i.cantidad) : `${+i.cantidad} ${+i.cantidad === 1 ? { días: 'día', veces: 'vez', horas: 'hora' }[t.u] || t.u : t.u}`)}`
     + (i.incap ? ` (parte de ${i.incap.dias} día${i.incap.dias > 1 ? 's' : ''} desde ${fc(i.incap.desde)})` : '')
+    + (i.tipo === 'sancion' && i.hasta && i.hasta !== i.fecha ? ` (del ${fc(i.fecha)} al ${fc(i.hasta)})` : '')
     + (i.tipo === 'incapacidad' && i.comprobante ? (i.comprobante === 'Sí' ? ' · con comprobante (50 %)' : ' · sin comprobante') : ''); };
 const nChip = (txt, cls = 'bg-surface-container text-on-surface-variant') => `<span class="chip ${cls}">${esc(txt)}</span>`;
 // CURP (mismo formato que el servidor): la fecha de nacimiento va en las posiciones 5-10 (AAMMDD) y el siglo en la 17.
@@ -1956,7 +1984,7 @@ const nomTabs = {
 
   capturar() {
     if (N.cap.pay !== N.payday) { const q = periodo(navArea(), N.payday); N.cap.pay = N.payday; N.cap.fecha = N.cap.hasta = ymd() >= q.ini && ymd() <= q.fin ? ymd() : q.ini; N.cap.calMes = ''; } // fecha dentro de la semana elegida
-    if (N.cap.tipo === 'incapacidad') syncIncap();
+    if (RANGO.includes(N.cap.tipo)) syncIncap();
     const c = N.cap, t = NT[c.tipo], menorSel = [...c.emps].some(id => esMenor(empById(id))) && ['te', 'dia_extra'].includes(c.tipo);
     // Vacaciones y permiso con goce: los de pago por día (fin de semana) no se pueden elegir (no les aplica la LFT).
     const noAplica = e => NO_POR_DIA.includes(c.tipo) && e.pago === 'dia';
@@ -1971,21 +1999,20 @@ const nomTabs = {
       <div><p class="text-label-md text-on-surface-variant mb-1">Empleado(s) <span class="font-normal">— marca varios si aplica a más de uno</span></p>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-4 max-h-72 overflow-auto p-3 rounded-xl border-[1.5px] border-[#cbd5e1]">${picker || '<p class="text-on-surface-variant">Agrega empleados primero.</p>'}</div></div>
       <div class="grid grid-cols-2 gap-3">
-        ${c.tipo === 'incapacidad' // del día al día: dos fechas con calendario y, abajo, el mes para tocar el primer y el último día
+        ${RANGO.includes(c.tipo) // del día al día: dos fechas con calendario y, abajo, el mes para tocar el primer y el último día
           ? labeled({ label: 'Del (primer día)', required: true }, `<input class="input" type="date" name="fecha" value="${esc(c.fecha)}" required>`)
             + labeled({ label: 'Al (último día)', required: true }, `<input class="input" type="date" name="hasta" min="${esc(c.fecha)}" value="${esc(c.hasta)}" required>`)
             + `<div class="col-span-2">${incCal()}</div>`
-            + `<div class="col-span-2"><p class="text-label-md text-on-surface-variant mb-2">¿Trae comprobante? <span class="text-error">*</span></p>
+            + (c.tipo === 'incapacidad' ? `<div class="col-span-2"><p class="text-label-md text-on-surface-variant mb-2">¿Trae comprobante? <span class="text-error">*</span></p>
               <div class="flex flex-wrap gap-2" role="group" aria-label="¿Trae comprobante?">${[['Sí', 'Sí trae · se paga al 50 %'], ['No', 'No trae · no se paga']].map(([v, l]) =>
                 `<button type="button" data-act="ccomp" data-v="${v}" aria-pressed="${c.comp === v}" class="px-3 py-2 rounded-full text-label-md border-[1.5px] ${c.comp === v ? 'bg-primary text-white border-primary' : 'border-[#cbd5e1]'}">${l}</button>`).join('')}</div></div>`
-          : c.tipo === 'sancion' // suspensión sin goce: primer día y días completos (1 a 8)
-            ? labeled({ label: 'Fecha (primer día)', required: true }, `<input class="input" type="date" name="fecha" value="${esc(c.fecha)}" required>`)
-              + labeled({ label: `Días sin goce de sueldo (1 a ${SANCION_MAX})`, required: true }, `<input class="input" type="number" name="cant" min="1" max="${SANCION_MAX}" step="1" value="${esc(c.cant)}" required inputmode="numeric">`)
+              // Sanción: en qué nómina se descuenta (la semana del primer día o una de las siguientes).
+              : labeled({ label: 'Semana en que se descuenta', required: true, wide: true }, sel('name="pdesc" required', sancOpts(capPays()), sancPay())))
           : labeled({ label: `Fecha${c.tipo === 'vacacion' ? ' (primer día)' : ''}`, required: true }, `<input class="input" type="date" name="fecha" value="${esc(c.fecha)}" required>`)
             + labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})`, required: true }, `<input class="input" type="number" name="cant" min="0" step="${t.u === '$' ? 1 : 0.5}" value="${esc(c.cant)}" required inputmode="decimal">`)}
         ${(req => labeled({ label: c.tipo === 'bono' ? '¿Por qué se le da el bono?' : c.tipo === 'sancion' ? 'Motivo de la sanción' : 'Nota', required: req, wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(c.nota)}" ${req ? 'required' : ''} placeholder="${c.tipo === 'te' ? 'Ej. Procesando material de Summit Silao' : c.tipo === 'falta' ? 'Ej. Se reportó enfermo, no trajo receta' : c.tipo === 'incapacidad' ? 'Ej. Folio de la incapacidad del IMSS' : c.tipo === 'sancion' ? 'Ej. No usó su equipo de protección después de dos llamadas de atención' : 'Detalle opcional'}">`))(['bono', 'sancion'].includes(c.tipo))}
       </div>
-      ${c.tipo === 'sancion' ? `<p class="text-body-sm text-on-surface-variant">Sanción = suspensión <b>sin goce de sueldo</b> por una falta de disciplina: esos días no se pagan (se descuentan como falta) y quita el bono de puntualidad del mes. La LFT permite de 1 a ${SANCION_MAX} días (art. 423) y prohíbe las multas en dinero (art. 107).</p>` : ''}
+      ${c.tipo === 'sancion' ? `<p class="text-body-sm text-on-surface-variant">Sanción = suspensión <b>sin goce de sueldo</b> por una falta de disciplina. Elige del primer al último día: se descuentan los días que le tocaba trabajar (como falta), todos juntos en la nómina de la semana que elijas, y quita el bono de puntualidad del mes. La LFT permite de 1 a ${SANCION_MAX} días (art. 423) y prohíbe las multas en dinero (art. 107).</p>` : ''}
       ${nomAdmin() && t.s > 0 ? `<label class="flex items-center gap-2 text-body-md"><input type="checkbox" name="efectivo" ${c.efectivo ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya se le pagó en efectivo (queda registrado, no suma a la nómina)</label>` : ''}
       ${!nomAdmin() && t.u === '$' ? '<p class="text-body-sm text-on-surface-variant">El monto queda guardado para el administrador; después ya no se muestra.</p>' : ''}
       ${c.tipo === 'dia_extra' ? `<p class="text-body-sm text-on-surface-variant">Empleados de planta: si la fecha es domingo se les paga ${nomAdmin() && P().dom ? `<b>${money(P().dom)}</b> por domingo` : 'el pago fijo del domingo'}. Si además llevan bono, captúralo aparte en <b>Bono</b>.</p>` : ''}
@@ -2008,7 +2035,7 @@ const nomTabs = {
       <div class="flex flex-wrap items-start gap-3 p-3">
         <span class="text-body-sm text-on-surface-variant w-24 shrink-0">${fc(i.fecha)}</span>
         <div class="flex-1 min-w-[180px]"><p class="font-semibold">${esc(e ? e.nombre : '(empleado borrado)')} · ${esc(incLabel(i))} ${rep.has(i.id) ? nChip('repetida: ese día ya tiene otra', BAD) : ''}</p>
-          <p class="text-body-sm text-on-surface-variant">${i.nota ? esc(i.nota) + ' · ' : ''}${i.aplicado ? (i.efectivo ? 'Pagado en efectivo' : 'Pagado en la semana del ' + fc(i.aplicadoEn)) : i.diferido ? 'Pendiente · se paga después' : incPay(i) !== incPay0(i) ? `Pendiente · esta semana ya se cerró: entra en la nómina del pago ${fc(incPay(i))}` : 'Pendiente'}${i.creadoPor ? ' · capturó ' + esc(i.creadoPor) : ''}</p></div>
+          <p class="text-body-sm text-on-surface-variant">${i.nota ? esc(i.nota) + ' · ' : ''}${i.aplicado ? (i.efectivo ? 'Pagado en efectivo' : 'Pagado en la semana del ' + fc(i.aplicadoEn)) : i.diferido ? 'Pendiente · se paga después' : incPay(i) !== incPay0(i) ? `Pendiente · esta semana ya se cerró: entra en la nómina del pago ${fc(incPay(i))}` : i.tipo === 'sancion' ? `Pendiente · se descuenta en la nómina del pago ${fc(incPay(i))}` : 'Pendiente'}${i.creadoPor ? ' · capturó ' + esc(i.creadoPor) : ''}</p></div>
         ${amt ? `<span class="tabular-nums ${amt < 0 ? 'text-error' : ''}">${money(amt)}</span>` : ''}
         ${can ? `<div class="flex gap-3"><button type="button" data-act="editinc" data-id="${i.id}" class="text-label-sm text-primary font-semibold">Editar</button>
           <button type="button" data-act="delinc" data-id="${i.id}" class="text-label-sm text-error font-semibold"><span>Borrar</span></button></div>` : ''}
@@ -2125,6 +2152,15 @@ const nomTabs = {
 const calcOut = sue => { const d = (+sue || 0) / P().div, h = d / P().hrs;
   return [['Sueldo diario', d], ['Valor de la hora', h], [`Hora extra (×${P().fac})`, h * P().fac], ['Mensual aprox. (×4.33)', (+sue || 0) * 4.33]]
     .map(([l, v]) => `<p class="flex justify-between gap-2"><span class="text-on-surface-variant">${l}</span><b class="tabular-nums">${money(v)}</b></p>`).join(''); };
+// Sanción en Capturar: si a alguno no le tocaba trabajar esos días o pasa de SANCION_MAX días de trabajo (lo mismo revisa el servidor).
+function sancMal(ex) {
+  const c = N.cap, dias = e => diasSanc(e, c.fecha, c.hasta).length;
+  if (!c.hasta || c.hasta < c.fecha) return 'Elige del primer al último día de la sanción.';
+  const cero = ex.filter(e => !dias(e)), mas = ex.filter(e => dias(e) > SANCION_MAX);
+  if (cero.length) return `En esos días no le tocaba trabajar a: ${cero.map(e => e.nombre).join(', ')}.`;
+  if (mas.length) return `La sanción es de máximo ${SANCION_MAX} días sin goce (LFT art. 423): del ${fc(c.fecha)} al ${fc(c.hasta)} le tocaba trabajar ${dias(mas[0])} a ${mas.map(e => e.nombre).join(', ')}.`;
+  return '';
+}
 function capPreview() {
   const c = N.cap, t = NT[c.tipo];
   if (!c.emps.size) return 'Elige al menos un empleado.';
@@ -2146,7 +2182,17 @@ function capPreview() {
         : ` ${c.comp === 'Sí' ? 'Con comprobante esos días se pagan al 50 %' : 'Sin comprobante esos días no se pagan'}: ${nomAdmin() ? `descuenta ${money(Math.abs(tot))}` : 'descuenta en la nómina'} y quita el bono de puntualidad del mes.`)
       + (pays.length ? ` Queda en ${pays.length > 1 ? 'las semanas' : 'la semana'} del pago ${pays.map(fc).join(', ')}.` : '');
   }
-  if (c.tipo === 'sancion' && !(Number.isInteger(+c.cant) && +c.cant >= 1 && +c.cant <= SANCION_MAX)) return `La sanción va en días completos, de 1 a ${SANCION_MAX}.`;
+  // Sanción: días de trabajo del rango por empleado, cuánto descuenta y en qué nómina.
+  if (c.tipo === 'sancion' && c.fecha) {
+    const ex = [...c.emps].map(empById).filter(Boolean), grupos = [...new Map(ex.map(e => [e.pago === 'dia' ? 'dia' : 'semana', e])).values()];
+    const malo = sancMal(ex);
+    if (malo) return malo;
+    const lista = grupos.map(e => { const fs = diasSanc(e, c.fecha, c.hasta);
+      return `${grupos.length > 1 ? (e.pago === 'dia' ? 'Por día: ' : 'Semanales: ') : ''}${fs.length} día${fs.length > 1 ? 's' : ''} (${fs.map(fc).join(', ')})`; }).join(' · ');
+    const pd = sancPay(), tot = ex.reduce((s, e) => s + amountOf({ tipo: 'sancion', fecha: c.fecha, hasta: c.hasta }, e), 0);
+    return `${n} · del ${fc(c.fecha)} al ${fc(c.hasta)}, sin goce de sueldo los días que le tocaba trabajar: ${lista}. `
+      + `${nomAdmin() ? `Descuenta ${money(Math.abs(tot))}` : 'Se descuenta'} en la nómina del pago ${fc(pd)} (semana ${weekNo(pd)}) y quita el bono de puntualidad del mes.`;
+  }
   if (!t.s) return `${n} · sin efecto en dinero${t.quita ? ' · quita el bono de puntualidad del mes' : ''}.${wk}`;
   if (!nomAdmin()) return `${n} · ${t.s < 0 ? 'descuenta' : 'suma'} en la nómina.${wk}`;
   const tot = [...c.emps].reduce((s, id) => { const e = empById(id); return e ? s + amountOf({ tipo: c.tipo, cantidad: +c.cant || 0, fecha: c.fecha }, e) : s; }, 0);
@@ -2160,8 +2206,13 @@ function nomEditForm() {
     return `<form id="incForm" class="card p-4 grid grid-cols-2 gap-3"><h2 class="col-span-2 font-semibold">Editar incidencia</h2>
       ${labeled({ label: 'Empleado', wide: true }, sel('name="empleadoId"', nomEmps(true).map(e => [e.id, e.nombre]), x.empleadoId))}
       ${admin ? labeled({ label: 'Tipo' }, sel('name="tipo"', Object.entries(NT).map(([k, v]) => [k, v.l]), x.tipo)) : labeled({ label: 'Tipo' }, `<input class="input" value="${esc(t.l)}" disabled>`)}
-      ${labeled({ label: 'Fecha' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)}
-      ${x.cantidad != null ? labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})` }, `<input class="input" type="number" name="cantidad" step="${x.tipo === 'sancion' ? 1 : 0.5}" min="0" ${x.tipo === 'sancion' ? `max="${SANCION_MAX}"` : ''} value="${esc(x.cantidad)}" required>`) : ''}
+      ${x.tipo === 'sancion' // del día al día (las de antes sin `hasta`: el último de sus días) y la semana en que se descuenta
+        ? (h => labeled({ label: 'Del (primer día)' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)
+          + labeled({ label: 'Al (último día)' }, `<input class="input" type="date" name="hasta" value="${esc(h)}" required>`)
+          + labeled({ label: 'Semana en que se descuenta', wide: true }, sel('name="payday"', sancOpts(sancPays([empById(x.empleadoId)?.planta || navArea()], x.fecha, h, incPay0(x))), incPay0(x)))
+          + `<p class="col-span-2 text-body-sm text-on-surface-variant">Días sin goce: los que le tocaba trabajar en ese rango (ahora ${+x.cantidad}). Si cambias los días, revisa la semana del descuento.</p>`)(x.hasta || diasSanc(empById(x.empleadoId) || {}, x.fecha, '', +x.cantidad || 1).at(-1) || x.fecha)
+        : labeled({ label: 'Fecha' }, `<input class="input" type="date" name="fecha" value="${esc(x.fecha)}" required>`)}
+      ${x.cantidad != null && x.tipo !== 'sancion' ? labeled({ label: `Cantidad (${t.u === '$' ? 'pesos' : t.u})` }, `<input class="input" type="number" name="cantidad" step="0.5" min="0" value="${esc(x.cantidad)}" required>`) : ''}
       ${x.tipo === 'incapacidad' ? labeled({ label: '¿Trae comprobante?' }, sel('name="comprobante"', [...(x.comprobante ? [] : [['', 'Sin dato (no se paga)']]), ['Sí', 'Sí · se paga al 50 %'], ['No', 'No · no se paga']], x.comprobante || '')) : ''}
       ${labeled({ label: x.tipo === 'sancion' ? 'Motivo de la sanción' : 'Nota', wide: true }, `<input class="input" name="nota" maxlength="240" value="${esc(x.nota || '')}">`)}
       ${admin ? `<label class="col-span-2 flex items-center gap-2 text-body-md"><input type="checkbox" name="aplicado" ${x.aplicado ? 'checked' : ''} class="w-5 h-5 accent-[#2563eb]">Ya pagada / aplicada</label>` : ''}
@@ -2263,9 +2314,9 @@ const chocaInc = (a, b) => a === b || (AUSENCIAS.includes(a) && AUSENCIAS.includ
 function repetidas() {
   const out = new Set(), vistos = new Map();
   for (const i of [...N.d.incs].sort((a, b) => a.id - b.id)) {
-    const k = i.empleadoId + '|' + i.fecha, ant = vistos.get(k) || [];
-    if (ant.some(t => chocaInc(t, i.tipo))) out.add(i.id);
-    vistos.set(k, [...ant, i.tipo]);
+    const ks = incDias(i).map(f => i.empleadoId + '|' + f); // la sanción choca en cualquier día de su rango
+    if (ks.some(k => (vistos.get(k) || []).some(t => chocaInc(t, i.tipo)))) out.add(i.id);
+    for (const k of ks) vistos.set(k, [...(vistos.get(k) || []), i.tipo]);
   }
   return out;
 }
@@ -2283,7 +2334,7 @@ async function nomClick(e) {
   else if (a === 'dupok') { const d = N.dup; if (!d) return; b.disabled = true; return nomSave(d.path, { ...d.data, duplicar: true }, d.after); }
   else if (a === 'cancel') { N.confirm = ''; N.edit = null; }
   else if (a === 'ctipo') { N.cap.tipo = b.dataset.t; N.cap.cant = NT[b.dataset.t].u === '$' ? '' : '1'; N.cap.efectivo = false;
-    if (b.dataset.t === 'incapacidad') Object.assign(N.cap, { hasta: N.cap.fecha, calMes: N.cap.fecha.slice(0, 7), pick: false, comp: '' }); }
+    if (RANGO.includes(b.dataset.t)) Object.assign(N.cap, { hasta: N.cap.fecha, calMes: N.cap.fecha.slice(0, 7), pick: false, comp: '', pdesc: '' }); }
   else if (a === 'ccomp') N.cap.comp = b.dataset.v; // incapacidad: ¿trae comprobante?
   // Calendario de la incapacidad: el primer toque pone el primer día; el segundo, el último (si es antes, vuelve a empezar desde ahí).
   else if (a === 'incdia') { const c = N.cap, d = b.dataset.d;
@@ -2359,7 +2410,7 @@ function nomChange(e) {
   if (t.name === 'cemp') { t.checked ? N.cap.emps.add(+t.value) : N.cap.emps.delete(+t.value); return nomDraw(); }
   if (t.name === 'efectivo') { N.cap.efectivo = t.checked; $('#cprev').textContent = capPreview(); }
   // Incapacidad: al cambiar del / al con el calendario del navegador se vuelve a dibujar el mes con el nuevo rango.
-  if (t.closest('#capForm') && ['fecha', 'hasta'].includes(t.name) && N.cap.tipo === 'incapacidad' && t.value) {
+  if (t.closest('#capForm') && ['fecha', 'hasta'].includes(t.name) && RANGO.includes(N.cap.tipo) && t.value) {
     N.cap[t.name] = t.value; N.cap.pick = false; N.cap.calMes = t.value.slice(0, 7); syncIncap(); return nomDraw(); }
   if (t.closest('#filtros')) { N.fil[t.name] = t.value; nomDraw(); }
   if (t.closest('#bonoForm')) N.bf[t.name] = t.value;
@@ -2368,9 +2419,9 @@ function nomInput(e) {
   const t = e.target;
   if (t.dataset.ci && t.type !== 'checkbox') return iaSet(t);
   if (t.closest('#iaForm') && t.name === 'texto') N.chat.draft = t.value;
-  if (t.closest('#capForm') && ['fecha', 'hasta', 'cant', 'nota'].includes(t.name)) {
+  if (t.closest('#capForm') && ['fecha', 'hasta', 'cant', 'nota', 'pdesc'].includes(t.name)) { // pdesc: semana del descuento de la sanción
     if (!['fecha', 'hasta'].includes(t.name) || t.value) N.cap[t.name] = t.value; // fecha a medio escribir: se queda la anterior
-    if (N.cap.tipo === 'incapacidad') syncIncap();
+    if (RANGO.includes(N.cap.tipo)) syncIncap();
     $('#cprev').textContent = capPreview();
   }
   if (t.closest('#bonoForm')) N.bf[t.name] = t.value;
@@ -2389,11 +2440,12 @@ function nomSubmit(e) {
       if (+c.cant > INCAP_MAX) return showErr(new Error(`La incapacidad puede ser de máximo ${INCAP_MAX} días`));
       if (!c.comp) return showErr(new Error('Indica si trae comprobante (Sí: se paga al 50 %; No: no se paga)'));
     }
-    if (c.tipo === 'sancion' && !(Number.isInteger(+c.cant) && +c.cant >= 1 && +c.cant <= SANCION_MAX)) return showErr(new Error(`La sanción va en días completos sin goce de sueldo, de 1 a ${SANCION_MAX}`));
+    const sanc = c.tipo === 'sancion';
+    if (sanc) { syncIncap(); const malo = sancMal([...c.emps].map(empById).filter(Boolean)); if (malo) return showErr(new Error(malo)); }
     f.querySelector('.btn-primary').disabled = true;
     return nomSave('/api/nomina/inc', { emps: [...c.emps], tipo: c.tipo, fecha: c.fecha, cantidad: +c.cant, nota: c.nota.trim(), efectivo: c.efectivo,
-      ...(c.tipo === 'incapacidad' && { comprobante: c.comp }) },
-      () => { N.cap = { ...N.cap, emps: new Set(), nota: '', efectivo: false, comp: '' }; });
+      ...(c.tipo === 'incapacidad' && { comprobante: c.comp }), ...(sanc && { hasta: c.hasta, payday: sancPay() }) },
+      () => { N.cap = { ...N.cap, emps: new Set(), nota: '', efectivo: false, comp: '', pdesc: '' }; });
   }
   if (fid === 'bonoForm') return nomSave('/api/nomina/inc', { emps: [+v.emp], tipo: 'bono', fecha: v.fecha, cantidad: +v.monto, nota: v.motivo.trim() },
     () => { N.bf = { emp: '', monto: '', motivo: '', fecha: ymd() }; });

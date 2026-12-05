@@ -294,6 +294,37 @@ assert.ok(new Set(iSem.map(i => i.payday)).size === 2); // cada día en su seman
 assert.equal((await call('POST', '/api/nomina/inc', { emps: [semQ.id], tipo: 'incapacidad', fecha: '2026-11-15', cantidad: 1, comprobante: 'No' }, admin)).status, 400); // solo un domingo
 assert.equal((await call('POST', '/api/nomina/inc', { emps: [semQ.id], tipo: 'incapacidad', fecha: '2026-11-16', cantidad: 2.5, comprobante: 'No' }, admin)).status, 400); // días completos
 assert.equal((await incapDe(semQ.id)).length, 6);
+// Sanción del día al día: los días sin goce son los que le tocaba trabajar (el domingo es descanso) y se descuenta toda en la semana elegida.
+const masD = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 864e5).toISOString().slice(0, 10);
+const cfgS = (await ok('GET', '/api/nomina', null, admin)).data.config, pS = paydayDe(cfgS, 'Querétaro', '2026-11-23');
+const sanR = { emps: [semQ.id], tipo: 'sancion', fecha: '2026-11-23', hasta: '2026-11-29', nota: 'Pelea en el turno' };
+const sancDe = async () => (await ok('GET', '/api/nomina', null, admin)).data.incs.filter(i => i.empleadoId === semQ.id && i.tipo === 'sancion').sort((a, b) => a.fecha.localeCompare(b.fecha));
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, hasta: '2026-12-02' }, beto2)).status, 400); // 9 días de trabajo: más de 8
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, hasta: '2026-11-22' }, beto2)).status, 400); // el último antes del primero
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, fecha: '2026-11-29' }, beto2)).status, 400); // solo un domingo: no le tocaba trabajar
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, payday: masD(pS, 1) }, beto2)).status, 400); // no es sábado
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, payday: masD(pS, -7) }, beto2)).status, 400); // antes de la semana de la sanción
+const pS1 = paydayDe(cfgS, 'Querétaro', '2026-11-29'); // el domingo 29 ya es del periodo siguiente en Querétaro
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, payday: masD(pS1, 7 * 5) }, beto2)).status, 400); // más de 4 semanas después de la del último día
+sqlite.prepare('INSERT INTO nom_cierres(payday, data) VALUES (?, ?)').run(masD(pS, 7), '{}');
+assert.equal((await call('POST', '/api/nomina/inc', { ...sanR, payday: masD(pS, 7) }, beto2)).status, 400); // esa nómina ya se cerró
+sqlite.prepare('DELETE FROM nom_cierres WHERE payday = ?').run(masD(pS, 7));
+assert.equal((await sancDe()).length, 0); // nada de lo anterior se guardó
+await ok('POST', '/api/nomina/inc', { ...sanR, payday: masD(pS, 7) }, beto2);
+const [sR] = await sancDe();
+assert.deepEqual([sR.fecha, sR.hasta, sR.cantidad, sR.payday], ['2026-11-23', '2026-11-29', 6, masD(pS, 7)]); // lunes a sábado, en la semana siguiente
+// Una falta en medio de la sanción choca con ella (aunque la sanción se guardó con fecha del primer día).
+const dupS = await call('POST', '/api/nomina/inc', { emps: [semQ.id], tipo: 'falta', fecha: '2026-11-25', cantidad: 1 }, beto2);
+assert.equal(dupS.status, 409); assert.deepEqual(dupS.data.duplicados.map(d => [d.id, d.hasta]), [[sR.id, '2026-11-29']]);
+// Corregir: menos días y la misma semana (sin aviso); otra semana que no toca no se acepta.
+await ok('POST', '/api/nomina/inc/edit', { id: sR.id, fecha: '2026-11-23', hasta: '2026-11-25', payday: masD(pS, 7), nota: 'Pelea' }, beto2);
+assert.equal((await call('POST', '/api/nomina/inc/edit', { id: sR.id, fecha: '2026-11-23', hasta: '2026-11-25', payday: masD(pS, -7), nota: 'Pelea' }, beto2)).status, 400);
+const [sR2] = await sancDe();
+assert.deepEqual([sR2.hasta, sR2.cantidad, sR2.payday, sR2.nota], ['2026-11-25', 3, masD(pS, 7), 'Pelea']);
+// Sin semana elegida ni último día (asistente IA): N días de trabajo desde la fecha, en la semana de su primer día.
+await ok('POST', '/api/nomina/inc', { emps: [semQ.id], tipo: 'sancion', fecha: '2026-12-05', cantidad: 2, nota: 'Retardos' }, admin);
+const sR3 = (await sancDe())[1];
+assert.deepEqual([sR3.fecha, sR3.hasta, sR3.cantidad, sR3.payday], ['2026-12-05', '2026-12-07', 2, paydayDe(cfgS, 'Querétaro', '2026-12-05')]); // sábado y lunes
 await ok('POST', '/api/nomina/emp/delete', { id: semQ.id }, admin);
 await ok('POST', '/api/nomina/emp', { id: finde.id, nombre: 'Finde Q', pago: 'dia', diasBase: 2, domingo: 1 }, beto2);
 assert.equal((await ok('GET', '/api/nomina', null, admin)).data.emps.find(e => e.id === finde.id).domingo, 500);

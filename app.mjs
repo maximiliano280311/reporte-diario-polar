@@ -222,6 +222,23 @@ export function diasIncap(e, desde, n) {
   }
   return out;
 }
+// Sanción del día al día (pedido del 2026-12-05): se elige el primer y el último día; los días sin goce son los que le tocaba trabajar en
+// ese rango (mismo criterio que la incapacidad). Se guarda UNA incidencia: fecha = primer día, data.hasta = último día y cantidad = esos
+// días (máximo SANCION_MAX). Sin `hasta` (asistente IA o capturas de antes) son `n` días de trabajo a partir de la fecha.
+// La semana en que se descuenta (data.payday) la elige quien captura: de la semana del primer día hasta SANCION_SEMANAS después de la del
+// último, y que no esté cerrada. Mismo cálculo que diasSanc() de public/app.js.
+export const SANCION_SEMANAS = 4, SANCION_RANGO = 31;
+export function diasSancion(e, desde, hasta, n) {
+  if (hasta) return diasIncap(e, desde, Math.round((Date.parse(hasta) - Date.parse(desde)) / DAY) + 1);
+  const out = [], d = new Date(desde + 'T00:00:00Z');
+  for (let k = 0; out.length < n && k < 60; k++, d.setUTCDate(d.getUTCDate() + 1)) {
+    const f = d.toISOString().slice(0, 10);
+    if (diasIncap(e, f, 1).length) out.push(f);
+  }
+  return out;
+}
+const addDias = (s, n) => new Date(Date.parse(s + 'T00:00:00Z') + n * DAY).toISOString().slice(0, 10);
+const fDMA = s => s.split('-').reverse().join('/');
 function sinLft(tipo, emps) {
   const x = NO_POR_DIA.includes(tipo) ? emps.filter(e => e.pago === 'dia') : [];
   if (x.length) throw Object.assign(new Error(`A los trabajadores por día (fin de semana) no se les capturan vacaciones ni permisos con goce: ${x.map(e => e.nombre).join(', ')}`), { code: 400 });
@@ -983,12 +1000,15 @@ export function createApp({ db, files, env = {} }) {
     const admin = user.role === 'admin', tipo = admin || !old ? b.tipo : old.tipo;
     if (!NOM_TIPOS.includes(tipo) || (!admin && tipo === 'bono_puntualidad')) throw httpError(400, 'Tipo de incidencia no válido');
     if (!isDate(b.fecha)) throw httpError(400, 'Revisa la fecha');
-    const keep = !admin && old && NOM_PESOS.includes(tipo), cantidad = keep ? old.cantidad : Number(b.cantidad);
-    if (!(cantidad > 0) || cantidad > 1_000_000) throw httpError(400, 'Revisa la cantidad');
+    // Sanción del día al día: los días salen del rango por empleado (diasSancion, en la ruta); sin `hasta`, de la cantidad.
+    const hasta = tipo === 'sancion' && b.hasta ? String(b.hasta) : '';
+    const keep = !admin && old && NOM_PESOS.includes(tipo), cantidad = keep ? old.cantidad : hasta ? 0 : Number(b.cantidad);
+    if (!hasta && (!(cantidad > 0) || cantidad > 1_000_000)) throw httpError(400, 'Revisa la cantidad');
     const nota = String(b.nota ?? '').trim().slice(0, 240);
     if (tipo === 'bono' && !nota) throw httpError(400, 'Escribe por qué se le da el bono');
     if (tipo === 'sancion' && !nota) throw httpError(400, 'Escribe el motivo de la sanción');
-    if (tipo === 'sancion' && (!Number.isInteger(cantidad) || cantidad > SANCION_MAX)) throw httpError(400, `La sanción va en días completos sin goce de sueldo (de 1 a ${SANCION_MAX}, LFT art. 423)`);
+    if (hasta && (!isDate(hasta) || hasta < b.fecha || hasta > addDias(b.fecha, SANCION_RANGO - 1))) throw httpError(400, 'Revisa del día al día de la sanción: el último día va después del primero');
+    if (tipo === 'sancion' && !hasta && (!Number.isInteger(cantidad) || cantidad > SANCION_MAX)) throw httpError(400, `La sanción va en días completos sin goce de sueldo (de 1 a ${SANCION_MAX}, LFT art. 423)`);
     // "Ya se le pagó en efectivo": solo el admin y solo en lo que suma (queda registrado como pagado).
     const efectivo = admin ? !!b.efectivo && ['te', 'dia_extra', 'bono'].includes(tipo) : !!old?.efectivo;
     // Incapacidad: ¿trae comprobante? Sí → el día se paga al 50 %; No → no se paga (pedido del 2026-11-14). Obligatorio al capturar;
@@ -997,7 +1017,27 @@ export function createApp({ db, files, env = {} }) {
     if (tipo === 'incapacidad' && !old && !comprobante) throw httpError(400, 'Indica si la incapacidad trae comprobante (Sí: se paga al 50 %; No: no se paga)');
     const data = { ...(old || {}), cantidad, nota, efectivo, comprobante, ...(efectivo && !old && { aplicadoEn: 'efectivo' }) };
     if (!comprobante) delete data.comprobante;
-    return { tipo, fecha: b.fecha, data };
+    delete data.hasta; // la sanción lo vuelve a poner (sanDias)
+    return { tipo, fecha: b.fecha, data, hasta };
+  }
+  // Días de trabajo de la sanción de ese empleado (máximo SANCION_MAX) y su `hasta`; pone cantidad y hasta en data.
+  function sanDias(x, e, data = x.data) {
+    const fechas = diasSancion(e, x.fecha, x.hasta, data.cantidad);
+    if (!fechas.length) throw httpError(400, `En esos días no le tocaba trabajar a ${e.nombre} (el domingo es descanso; a los de pago por día solo se les cuentan sábado y domingo)`);
+    if (fechas.length > SANCION_MAX) throw httpError(400, `La sanción es de máximo ${SANCION_MAX} días sin goce de sueldo (LFT art. 423); del ${fDMA(x.fecha)} al ${fDMA(x.hasta || fechas.at(-1))} a ${e.nombre} le tocaba trabajar ${fechas.length}`);
+    Object.assign(data, { cantidad: fechas.length, hasta: x.hasta || fechas.at(-1) });
+    return fechas;
+  }
+  // Semana en que se descuenta la sanción (b.payday, la elige quien captura): un sábado de pago desde la semana del primer día hasta
+  // SANCION_SEMANAS después de la del último, que no esté cerrada. Sin elegir: la semana del primer día, como las demás incidencias.
+  async function paydaySancion(b, cfg, e, x) {
+    const p0 = paydayDe(cfg, e.planta, x.fecha);
+    if (!b.payday) return p0;
+    const pMax = addDias(paydayDe(cfg, e.planta, x.data.hasta), 7 * SANCION_SEMANAS);
+    if (!isDate(b.payday) || new Date(b.payday + 'T00:00:00Z').getUTCDay() !== 6 || b.payday < p0 || b.payday > pMax)
+      throw httpError(400, `La semana del descuento va del pago del ${fDMA(p0)} al del ${fDMA(pMax)} (sábados)`);
+    if (await db.get('SELECT 1 AS x FROM nom_cierres WHERE payday = ?', b.payday)) throw httpError(400, `La nómina del pago del ${fDMA(b.payday)} ya se cerró: elige otra semana para el descuento`);
+    return b.payday;
   }
   // Lo que ya está capturado y choca con esta incidencia (mismo empleado y fecha; ver chocaInc). sinId: la que se está corrigiendo.
   // Si hay y no viene `duplicar`, se responde 409 con la lista para que la app pregunte "¿Guardar de todos modos?".
@@ -1005,12 +1045,19 @@ export function createApp({ db, files, env = {} }) {
     if (b.duplicar) return;
     const dups = [];
     for (const { e, fechas } of plan) {
-      const ya = await db.all(`SELECT id, tipo, fecha FROM nom_incs WHERE emp_id = ? AND id <> ? AND fecha IN (${fechas.map(() => '?').join(', ')}) ORDER BY fecha, id`, e.id, sinId, ...fechas);
-      for (const r of ya) if (chocaInc(r.tipo, tipo)) dups.push({ id: r.id, empleadoId: e.id, nombre: e.nombre, tipo: r.tipo, fecha: r.fecha });
+      if (!fechas.length) continue;
+      // Una sanción guardada cubre del primer al último día: también se buscan las que empezaron antes y llegan a estas fechas.
+      const [lo, hi] = [fechas.reduce((a, f) => f < a ? f : a), fechas.reduce((a, f) => f > a ? f : a)];
+      const ya = await db.all(`SELECT id, tipo, fecha, data FROM nom_incs WHERE emp_id = ? AND id <> ? AND (fecha IN (${fechas.map(() => '?').join(', ')})
+        OR (tipo = 'sancion' AND fecha BETWEEN ? AND ?)) ORDER BY fecha, id`, e.id, sinId, ...fechas, addDias(lo, -60), hi);
+      for (const r of ya) {
+        const d = JSON.parse(r.data), cubre = r.tipo === 'sancion' ? diasSancion(e, r.fecha, d.hasta, d.cantidad) : [r.fecha];
+        if (chocaInc(r.tipo, tipo) && cubre.some(f => fechas.includes(f))) dups.push({ id: r.id, empleadoId: e.id, nombre: e.nombre, tipo: r.tipo, fecha: r.fecha, hasta: d.hasta });
+      }
     }
     if (!dups.length) return;
-    const f = s => s.split('-').reverse().join('/');
-    throw Object.assign(httpError(409, `Ya está capturado: ${dups.slice(0, 6).map(d => `${d.nombre}: ${NOM_TIPO_L[d.tipo] || d.tipo} el ${f(d.fecha)}`).join('; ')}${dups.length > 6 ? ` y ${dups.length - 6} más` : ''}`),
+    const f = d => fDMA(d.fecha) + (d.hasta && d.hasta !== d.fecha ? ` al ${fDMA(d.hasta)}` : '');
+    throw Object.assign(httpError(409, `Ya está capturado: ${dups.slice(0, 6).map(d => `${d.nombre}: ${NOM_TIPO_L[d.tipo] || d.tipo} el ${f(d)}`).join('; ')}${dups.length > 6 ? ` y ${dups.length - 6} más` : ''}`),
       { extra: { duplicados: dups } });
   }
 
@@ -1066,15 +1113,22 @@ export function createApp({ db, files, env = {} }) {
       const emps = []; for (const id of ids) emps.push(await nomEmp(id, user)); // todos visibles antes de guardar nada
       sinLft(x.tipo, emps);
       // Incapacidad: una por cada día que le tocaba trabajar (diasIncap), con cantidad 1 y de qué incapacidad viene (incap).
-      const incap = x.tipo === 'incapacidad';
+      const incap = x.tipo === 'incapacidad', sanc = x.tipo === 'sancion';
       if (incap && (!Number.isInteger(x.data.cantidad) || x.data.cantidad > INCAP_MAX)) throw httpError(400, `La incapacidad va en días completos (de 1 a ${INCAP_MAX})`);
-      const plan = emps.map(e => ({ e, fechas: incap ? diasIncap(e, x.fecha, x.data.cantidad) : [x.fecha] }));
+      // Sanción: una sola por empleado (del día al día) con sus días de trabajo; los días se revisan contra lo ya capturado.
+      const plan = emps.map(e => { const data = sanc && { ...x.data };
+        return { e, data, fechas: incap ? diasIncap(e, x.fecha, x.data.cantidad) : sanc ? diasSancion(e, x.fecha, x.hasta, x.data.cantidad) : [x.fecha] }; });
       const sinDias = plan.filter(p => !p.fechas.length).map(p => p.e.nombre);
       if (sinDias.length) throw httpError(400, `En esos días no le tocaba trabajar a: ${sinDias.join(', ')} (el domingo es descanso; a los de pago por día solo se les cuentan sábado y domingo)`);
-      await revisaDuplicados(b, x.tipo, plan);
       const cfg = await nomConfig();
+      if (sanc) for (const p of plan) { sanDias(x, p.e, p.data); p.data.payday = await paydaySancion(b, cfg, p.e, { ...x, data: p.data }); }
+      await revisaDuplicados(b, x.tipo, plan);
       let n = 0;
-      for (const { e, fechas } of plan) for (const f of fechas) {
+      if (sanc) for (const { e, data } of plan) {
+        await db.run('INSERT INTO nom_incs(emp_id, tipo, fecha, aplicado, data, user_id) VALUES (?, ?, ?, 0, ?, ?)', e.id, x.tipo, x.fecha, JSON.stringify(data), user.id);
+        n++;
+      }
+      else for (const { e, fechas } of plan) for (const f of fechas) {
         const data = incap ? { ...x.data, cantidad: 1, incap: { desde: x.fecha, dias: x.data.cantidad } } : x.data;
         await db.run('INSERT INTO nom_incs(emp_id, tipo, fecha, aplicado, data, user_id) VALUES (?, ?, ?, ?, ?, ?)',
           e.id, x.tipo, f, data.efectivo ? 1 : 0, JSON.stringify({ ...data, payday: paydayDe(cfg, e.planta, f) }), user.id);
@@ -1088,14 +1142,19 @@ export function createApp({ db, files, env = {} }) {
       const b = await body(req), r = await incRow(b.id), admin = user.role === 'admin';
       if (!admin && (r.area !== user.plant || r.aplicado)) throw httpError(403, 'Solo puedes cambiar incidencias de tu planta que aún no se pagan');
       if (!admin) await nomEmp(r.emp_id, user);
-      const emp = await nomEmp(b.empleadoId ?? r.emp_id, user), x = cleanInc(b, user, { tipo: r.tipo, ...JSON.parse(r.data) });
+      const old = JSON.parse(r.data), emp = await nomEmp(b.empleadoId ?? r.emp_id, user), x = cleanInc(b, user, { tipo: r.tipo, ...old });
       delete x.data.tipo;
       if (x.tipo !== r.tipo || emp.id !== r.emp_id) sinLft(x.tipo, [emp]); // las que ya estaban así se pueden seguir corrigiendo
-      // Repetida: solo si cambió tipo, fecha o empleado (las que ya estaban repetidas se pueden corregir sin el aviso).
-      if (x.tipo !== r.tipo || x.fecha !== r.fecha || emp.id !== r.emp_id) await revisaDuplicados(b, x.tipo, [{ e: emp, fechas: [x.fecha] }], r.id);
-      const aplicado = admin ? !!b.aplicado : !!r.aplicado;
+      const fechas = x.tipo === 'sancion' ? sanDias(x, emp) : [x.fecha], cambia = x.fecha !== r.fecha || emp.id !== r.emp_id;
+      // Repetida: solo los días que no tenía (las que ya estaban repetidas se pueden corregir sin el aviso); otro tipo o empleado: todos.
+      const antes = r.tipo === 'sancion' ? diasSancion(emp, r.fecha, old.hasta, old.cantidad) : [r.fecha];
+      const nuevas = x.tipo !== r.tipo || emp.id !== r.emp_id ? fechas : fechas.filter(f => !antes.includes(f));
+      if (nuevas.length) await revisaDuplicados(b, x.tipo, [{ e: emp, fechas: nuevas }], r.id);
+      const aplicado = admin ? !!b.aplicado : !!r.aplicado, cfg = await nomConfig();
       if (admin) x.data.aplicadoEn = aplicado ? x.data.aplicadoEn || 'manual' : null;
-      if (!x.data.payday || x.fecha !== r.fecha || emp.id !== r.emp_id) x.data.payday = paydayDe(await nomConfig(), emp.planta, x.fecha); // otra fecha: otro periodo
+      // Sanción con semana de descuento elegida: se valida si cambió (o cambió la fecha); si no la trae, como las demás.
+      if (x.tipo === 'sancion' && b.payday) x.data.payday = b.payday === old.payday && !cambia ? old.payday : await paydaySancion(b, cfg, emp, x);
+      else if (!x.data.payday || cambia) x.data.payday = paydayDe(cfg, emp.planta, x.fecha); // otra fecha: otro periodo
       await db.run('UPDATE nom_incs SET emp_id = ?, tipo = ?, fecha = ?, aplicado = ?, data = ? WHERE id = ?', emp.id, x.tipo, x.fecha, aplicado ? 1 : 0, JSON.stringify(x.data), r.id);
       return json(200, { ok: true });
     }),

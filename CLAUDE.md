@@ -130,10 +130,15 @@ App web para **Retrabajos Industriales y Limpiezas Especializadas Polar**: los e
   semana siguiente). Si ya estaba aplicado sin pagar en otra semana o "para pagar después", volver a aplicarlo lo pasa a esta
   (botón "Pasar a esta nómina"). La app avisa en qué nómina entró y el admin queda viendo esa semana.
   **Sanción** (pedido del 2026-12-05): tipo `sancion`, botón "Sanción" en Capturar (todos los que capturan). Es una **suspensión sin goce
-  de sueldo** por falta de disciplina: fecha = primer día y **días completos de 1 a 8** (LFT art. 423 fr. X; `SANCION_MAX` en `app.mjs` y
-  `public/app.js`), **motivo obligatorio** (`cleanInc`, también al corregir). Se descuenta como una falta (sueldo diario × días, columna
-  Faltas de la nómina) y quita el bono de puntualidad del mes (`quita`). No hay sanción en dinero (la LFT prohíbe multas, art. 107).
-  El asistente IA también la propone (`sancion`).
+  de sueldo** por falta de disciplina, de **1 a 8 días** (LFT art. 423 fr. X; `SANCION_MAX` en `app.mjs` y `public/app.js`), **motivo
+  obligatorio** (`cleanInc`, también al corregir). Se captura **del día al día** (mismo calendario que la incapacidad, `RANGO`): los días
+  sin goce son los que le tocaba trabajar en ese rango (`diasSancion` / `diasSanc`, mismo criterio que `diasIncap`: el domingo es
+  descanso). Se guarda UNA incidencia por empleado: `fecha` = primer día, `data.hasta` = último día, `cantidad` = esos días. Quien
+  captura elige **la semana en que se descuenta** (`data.payday`; select "Semana en que se descuenta"): de la semana del primer día hasta
+  `SANCION_SEMANAS` (4) después de la del último, no cerrada (`paydaySancion`); sin elegir, la del primer día. Se descuenta completa en
+  esa nómina (sueldo de cada día, columna Faltas) y quita el bono de puntualidad de los meses que toca (`quita`). Las repetidas revisan
+  todo el rango. Sin `hasta` (asistente IA, capturas de antes) son `cantidad` días de trabajo desde la fecha. No hay sanción en dinero
+  (la LFT prohíbe multas, art. 107).
   **Aguinaldo** (pedido del 2026-11-29): botón "Calcular aguinaldo" en la pestaña Nómina (solo admin; `aguinaldoView` / `calcAguinaldo`
   en `public/app.js`, estado `N.agui`). Solo calcula (no crea incidencias ni toca la base): **15 días** de sueldo (se cambia en la pantalla),
   proporcional a los días del año desde su ingreso (si entró ese año) hasta el 31 de diciembre. Sueldo diario = pago de la semana (`pagoSemana`;
